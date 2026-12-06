@@ -18,6 +18,17 @@ DEFAULTS: dict[str, Any] = {
     "window_width": 480,
     "window_height": 420,
     "theme": "light",         # "light" or "dark"
+    "language": "uk",         # "uk" or "en"
+    "autostart": False,       # запуск разом з Windows
+    "skip_private": True,     # поважати позначки менеджерів паролів
+    "persist_history": True,  # зберігати історію між запусками
+    "paused": False,          # тимчасово не записувати
+    # шаблони (regex) тексту, який не записується: рядки з паролем, номери карток
+    "ignored_patterns": [
+        r"^\s*(password|пароль)\s*[:=]",
+        r"^\s*\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\s*$",
+    ],
+    "migrated_from_db": False,
 }
 
 
@@ -39,7 +50,22 @@ class Config:
             merged = copy.deepcopy(DEFAULTS)
             if isinstance(user, dict):
                 merged.update({k: v for k, v in user.items() if k in DEFAULTS})
+                # налаштування попередньої версії MariClip (з базою history.db)
+                if "max_history" not in user and isinstance(user.get("max_history_size"), int):
+                    merged["max_history"] = max(5, min(500, user["max_history_size"]))
+                hk = (user.get("hotkeys") or {}).get("open_history") if isinstance(user.get("hotkeys"), dict) else None
+                if "hotkey" not in user and isinstance(hk, str):
+                    merged["hotkey"] = hk.replace("<", "").replace(">", "").lower()
             self._data = merged
+            if isinstance(user, dict) and set(user) - set(DEFAULTS):
+                # файл від старої версії: зберегти копію, перш ніж нові налаштування його перезапишуть
+                backup = self._path.with_name("config_old_version_backup.json")
+                if not backup.exists():
+                    try:
+                        backup.write_bytes(self._path.read_bytes())
+                        log.info("old config backed up to %s", backup)
+                    except Exception as exc:
+                        log.warning("config backup failed: %s", exc)
         except Exception as exc:
             log.warning("config load failed: %s; using defaults", exc)
             self._data = copy.deepcopy(DEFAULTS)

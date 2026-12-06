@@ -20,7 +20,8 @@ from typing import Callable, Optional
 from . import __version__
 from .config import Config
 from .history import History, Item
-from .hotkey import force_window_foreground
+from .hotkey import _parse, force_window_foreground
+from .i18n import tr
 from .logger import get
 
 log = get("ui")
@@ -54,11 +55,11 @@ def _format_ts(ts: float) -> str:
     now = time.time()
     delta = now - ts
     if delta < 60:
-        return "just now"
+        return tr("just_now")
     if delta < 3600:
-        return f"{int(delta // 60)}m ago"
+        return tr("min_ago", n=int(delta // 60))
     if delta < 86400:
-        return f"{int(delta // 3600)}h ago"
+        return tr("h_ago", n=int(delta // 3600))
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
@@ -139,7 +140,7 @@ class HistoryWindow:
     # --------------------------------------------------- build
     def _build(self) -> None:
         win = tk.Toplevel(self._root)
-        win.title("MariClip — Clipboard History")
+        win.title(tr("hist_title"))
         w = int(self._cfg.get("window_width", 480))
         h = int(self._cfg.get("window_height", 420))
         win.geometry(f"{w}x{h}")
@@ -216,7 +217,7 @@ class HistoryWindow:
         self._listbox = lb
 
         # Footer with count + hint.
-        self._count_var = tk.StringVar(value="0 items")
+        self._count_var = tk.StringVar(value=tr("items", n=0))
         footer = tk.Frame(win, bg=self._pal["bg"])
         footer.pack(fill="x", padx=10, pady=(0, 8))
         tk.Label(
@@ -224,7 +225,7 @@ class HistoryWindow:
             fg=self._pal["muted"], font=("Segoe UI", 8),
         ).pack(side="left")
         tk.Label(
-            footer, text="↑/↓ navigate · Enter / dblclick paste · Del remove · Esc hide",
+            footer, text=tr("hint"),
             bg=self._pal["bg"], fg=self._pal["muted"], font=("Segoe UI", 8),
         ).pack(side="right")
 
@@ -317,7 +318,7 @@ class HistoryWindow:
             lb.insert("end", f"{preview}    ·  {ts}")
 
         if self._count_var is not None:
-            self._count_var.set(f"{len(snapshot)} item{'s' if len(snapshot) != 1 else ''}")
+            self._count_var.set(tr("items", n=len(snapshot)))
 
     def _pick_selected(self) -> None:
         lb = self._listbox
@@ -403,80 +404,118 @@ class SettingsDialog:
     def _build(self) -> None:
         pal = _palette(str(self._cfg.get("theme", "light")))
         win = tk.Toplevel(self._root)
-        win.title("MariClip — Settings")
-        win.geometry("400x320")
+        win.title(tr("set_title"))
         win.configure(bg=pal["bg"])
         win.resizable(False, False)
         self._win = win
 
-        pad = {"padx": 14, "pady": 6}
+        pad = {"padx": 14, "pady": (8, 2)}
+        common = dict(bg=pal["bg"], fg=pal["fg"], selectcolor=pal["bg2"],
+                      activebackground=pal["bg"], activeforeground=pal["fg"], font=("Segoe UI", 10))
 
         def label(text):
             tk.Label(win, text=text, bg=pal["bg"], fg=pal["fg"],
-                     font=("Segoe UI", 10, "bold"),
-                     anchor="w").pack(fill="x", **pad)
+                     font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x", **pad)
 
-        label("Global hotkey")
+        def entry(var):
+            tk.Entry(win, textvariable=var, bg=pal["bg2"], fg=pal["fg"],
+                     insertbackground=pal["fg"], relief="flat",
+                     highlightthickness=1, highlightbackground=pal["border"],
+                     font=("Segoe UI", 10)).pack(fill="x", padx=14, ipady=4)
+
+        label(tr("set_hotkey"))
         hk_var = tk.StringVar(value=str(self._cfg.get("hotkey", "ctrl+alt+v")))
-        tk.Entry(win, textvariable=hk_var, bg=pal["bg2"], fg=pal["fg"],
-                 insertbackground=pal["fg"], relief="flat",
-                 highlightthickness=1, highlightbackground=pal["border"],
-                 font=("Segoe UI", 10)).pack(fill="x", padx=14, ipady=4)
-        tk.Label(win, text="Example: ctrl+alt+v, ctrl+shift+space, win+v, f9",
-                 bg=pal["bg"], fg=pal["muted"],
+        entry(hk_var)
+        tk.Label(win, text=tr("set_hotkey_ex"), bg=pal["bg"], fg=pal["muted"],
                  font=("Segoe UI", 8), anchor="w").pack(fill="x", padx=14)
 
-        label("Max history items")
+        row = tk.Frame(win, bg=pal["bg"])
+        row.pack(fill="x", padx=14, pady=(10, 0))
+        tk.Label(row, text=tr("set_max"), bg=pal["bg"], fg=pal["fg"],
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
         max_var = tk.IntVar(value=int(self._cfg.get("max_history", 50)))
-        tk.Spinbox(win, from_=5, to=200, textvariable=max_var,
+        tk.Spinbox(row, from_=5, to=500, increment=5, textvariable=max_var,
                    bg=pal["bg2"], fg=pal["fg"], relief="flat",
-                   width=6, font=("Segoe UI", 10)).pack(anchor="w", padx=14)
+                   width=6, font=("Segoe UI", 10)).pack(side="right")
 
-        label("Theme")
+        row = tk.Frame(win, bg=pal["bg"])
+        row.pack(fill="x", padx=14, pady=(10, 0))
+        tk.Label(row, text=tr("set_theme"), bg=pal["bg"], fg=pal["fg"],
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
         theme_var = tk.StringVar(value=str(self._cfg.get("theme", "light")))
-        theme_frame = tk.Frame(win, bg=pal["bg"])
-        theme_frame.pack(fill="x", padx=14)
-        tk.Radiobutton(theme_frame, text="Light", variable=theme_var, value="light",
-                       bg=pal["bg"], fg=pal["fg"], selectcolor=pal["bg2"],
-                       activebackground=pal["bg"]).pack(side="left")
-        tk.Radiobutton(theme_frame, text="Dark", variable=theme_var, value="dark",
-                       bg=pal["bg"], fg=pal["fg"], selectcolor=pal["bg2"],
-                       activebackground=pal["bg"]).pack(side="left", padx=10)
+        tk.Radiobutton(row, text=tr("dark"), variable=theme_var, value="dark", **common).pack(side="right")
+        tk.Radiobutton(row, text=tr("light"), variable=theme_var, value="light", **common).pack(side="right")
 
-        paste_var = tk.BooleanVar(value=bool(self._cfg.get("paste_on_select", True)))
-        tk.Checkbutton(win, text="Auto-paste after selection (send Ctrl+V)",
-                       variable=paste_var, bg=pal["bg"], fg=pal["fg"],
-                       selectcolor=pal["bg2"], activebackground=pal["bg"],
-                       font=("Segoe UI", 10)).pack(anchor="w", padx=10, pady=(14, 0))
+        row = tk.Frame(win, bg=pal["bg"])
+        row.pack(fill="x", padx=14, pady=(6, 0))
+        tk.Label(row, text=tr("set_lang"), bg=pal["bg"], fg=pal["fg"],
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        lang_var = tk.StringVar(value=str(self._cfg.get("language", "uk")))
+        tk.Radiobutton(row, text="English", variable=lang_var, value="en", **common).pack(side="right")
+        tk.Radiobutton(row, text="Українська", variable=lang_var, value="uk", **common).pack(side="right")
 
-        # Buttons.
+        flags = {}
+        for key, text in (("paste_on_select", tr("set_paste")), ("autostart", tr("set_autostart")),
+                          ("skip_private", tr("set_private")), ("persist_history", tr("set_persist"))):
+            flags[key] = tk.BooleanVar(value=bool(self._cfg.get(key, True)))
+            tk.Checkbutton(win, text=text, variable=flags[key], anchor="w", **common
+                           ).pack(fill="x", padx=10, pady=(4, 0))
+
+        label(tr("set_patterns"))
+        pat_box = tk.Text(win, height=3, width=46, bg=pal["bg2"], fg=pal["fg"], relief="flat",
+                          insertbackground=pal["fg"], highlightthickness=1,
+                          highlightbackground=pal["border"], font=("Consolas", 9))
+        pat_box.insert("1.0", "\n".join(self._cfg.get("ignored_patterns", []) or []))
+        pat_box.pack(fill="x", padx=14)
+
         btns = tk.Frame(win, bg=pal["bg"])
         btns.pack(fill="x", padx=14, pady=14, side="bottom")
 
+        def close():
+            if self._win is not None:
+                self._win.destroy()
+            self._win = None
+
         def save():
             new_hotkey = hk_var.get().strip().lower() or "ctrl+alt+v"
+            try:
+                _parse(new_hotkey)
+            except ValueError:
+                messagebox.showerror("MariClip", tr("bad_hotkey", hk=new_hotkey), parent=win)
+                return
+            patterns = [ln.strip() for ln in pat_box.get("1.0", "end").splitlines() if ln.strip()]
+            import re
+            for p in patterns:
+                try:
+                    re.compile(p)
+                except re.error as exc:
+                    messagebox.showerror("MariClip", tr("bad_pattern", p=p, err=exc), parent=win)
+                    return
+            try:
+                max_items = max(5, min(500, int(max_var.get())))
+            except (tk.TclError, ValueError):
+                max_items = 50
             self._cfg.update(
                 hotkey=new_hotkey,
-                max_history=int(max_var.get()),
+                max_history=max_items,
                 theme=theme_var.get(),
-                paste_on_select=bool(paste_var.get()),
+                language=lang_var.get(),
+                ignored_patterns=patterns,
+                **{k: bool(v.get()) for k, v in flags.items()},
             )
+            close()
             try:
                 self._on_saved()
             except Exception:
                 log.exception("on_saved failed")
-            self._win.destroy()
-            self._win = None
 
-        tk.Button(btns, text="Cancel", relief="flat",
+        tk.Button(btns, text=tr("cancel"), relief="flat",
                   bg=pal["bg2"], fg=pal["fg"], activebackground=pal["border"],
-                  padx=12, pady=4,
-                  command=lambda: (self._win.destroy(), setattr(self, "_win", None))
-                  ).pack(side="right")
-        tk.Button(btns, text="Save", relief="flat",
+                  padx=12, pady=4, command=close).pack(side="right")
+        tk.Button(btns, text=tr("save"), relief="flat",
                   bg=pal["sel"], fg=pal["selfg"], activebackground=pal["sel"],
-                  padx=14, pady=4,
-                  command=save).pack(side="right", padx=(0, 8))
+                  padx=14, pady=4, command=save).pack(side="right", padx=(0, 8))
 
-        win.bind("<Escape>", lambda e: (win.destroy(), setattr(self, "_win", None)))
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", lambda e: close())
         win.focus_force()

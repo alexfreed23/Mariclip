@@ -56,8 +56,9 @@ class History:
 
     _FLUSH_DELAY = 2.0  # seconds after last change before writing
 
-    def __init__(self, max_items: int = 50) -> None:
+    def __init__(self, max_items: int = 50, persist: bool = True) -> None:
         self._lock = threading.RLock()
+        self.persist = persist
         self._max = max(5, min(max_items, 500))
         self._items: deque[Item] = deque(maxlen=self._max)
         self._by_digest: dict[str, Item] = {}
@@ -145,6 +146,46 @@ class History:
         with self._lock:
             return len(self._items)
 
+    @property
+    def max_items(self) -> int:
+        return self._max
+
+    def set_max(self, max_items: int) -> None:
+        """Змінити розмір історії на льоту (зайві найстаріші записи відкидаються)."""
+        with self._lock:
+            self._max = max(5, min(max_items, 500))
+            items = list(self._items)[: self._max]
+            self._items = deque(items, maxlen=self._max)
+            self._by_digest = {it.digest: it for it in items}
+            self._schedule_flush()
+
+    def set_persist(self, persist: bool) -> None:
+        """Вимкнули збереження — файл на диску очищується (приватність)."""
+        self.persist = persist
+        with self._lock:
+            self._dirty = True
+        self.flush()
+
+    def import_items(self, items: list[tuple[str, float]]) -> int:
+        """Додати записи (текст, час) у кінець історії, без дублікатів. Повертає кількість доданих."""
+        added = 0
+        with self._lock:
+            for text, ts in items:
+                if len(self._items) >= self._max:
+                    break
+                if not text or not text.strip() or len(text) > 128 * 1024:
+                    continue
+                it = Item.make(text)
+                if it.digest in self._by_digest:
+                    continue
+                it.ts = ts
+                self._items.append(it)
+                self._by_digest[it.digest] = it
+                added += 1
+            if added:
+                self._schedule_flush()
+        return added
+
     # --------------------------------------------------------- persistence
     def _schedule_flush(self) -> None:
         self._dirty = True
@@ -160,7 +201,7 @@ class History:
         with self._lock:
             if not self._dirty:
                 return
-            payload = [asdict(it) for it in self._items]
+            payload = [asdict(it) for it in self._items] if self.persist else []
             self._dirty = False
         tmp = self._path.with_suffix(".tmp")
         try:
@@ -190,3 +231,20 @@ class History:
                     self._by_digest[it.digest] = it
                 except (KeyError, TypeError, ValueError):
                     continue
+
+
+def read_legacy_db(db_path, limit: int) -> list[tuple[str, float]]:
+    """
+    Текстові записи зі старої версії MariClip (SQLite history.db): спершу закріплені,
+    далі найновіші. Базу відкриваємо лише для читання — вона лишається недоторканою.
+    """
+    import sqlite3
+    uri = "file:" + str(db_path).replace("\\", "/") + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        rows = con.execute(
+            "SELECT content, updated_at FROM items WHERE kind='text' AND content IS NOT NULL "
+            "ORDER BY pinned DESC, updated_at DESC LIMIT ?", (int(limit),)).fetchall()
+    finally:
+        con.close()
+    return [(str(t), float(ts)) for t, ts in rows]

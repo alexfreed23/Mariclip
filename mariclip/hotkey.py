@@ -103,6 +103,8 @@ class HotkeyManager:
         self._tid: int = 0
         self._stop = threading.Event()
         self._pynput_listener = None
+        self._registered = False
+        self.on_error: Optional[Callable[[str], None]] = None
 
     def start(self) -> None:
         if self._thread is not None:
@@ -122,8 +124,8 @@ class HotkeyManager:
         self._stop.set()
         if sys.platform == "win32" and self._tid:
             try:
-                import ctypes
-                ctypes.windll.user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)
+                from . import winapi as wa
+                wa.PostThreadMessageW(self._tid, wa.WM_QUIT, 0, 0)
             except Exception:
                 pass
         if self._pynput_listener is not None:
@@ -135,50 +137,61 @@ class HotkeyManager:
     def change(self, combo: str) -> None:
         """Re-register the hotkey with a new combination."""
         self._combo = combo
+        old = self._thread
         self.stop()
+        # дочекатися, поки старий потік зніме реєстрацію, інакше нова може не вдатися
+        if old is not None and old is not threading.current_thread():
+            old.join(timeout=2.0)
         self._thread = None
+        self._tid = 0
         self.start()
+
+    @property
+    def registered(self) -> bool:
+        return self._registered
 
     # ----------------------------------------------------------------- Win32
     def _run_win32(self) -> None:
         import ctypes
-        from ctypes import wintypes
+        from . import winapi as wa
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        self._tid = kernel32.GetCurrentThreadId()
+        self._stop.clear()
+        self._tid = wa.GetCurrentThreadId()
+        self._registered = False
 
         try:
             mods, vk = _parse(self._combo)
         except ValueError as exc:
             log.error("%s; hotkey disabled", exc)
+            if self.on_error:
+                self.on_error(self._combo)
             return
 
-        if not user32.RegisterHotKey(None, self.HOTKEY_ID, mods, vk):
-            err = kernel32.GetLastError()
-            log.error("RegisterHotKey failed (err=%s) for %r", err, self._combo)
+        if not wa.RegisterHotKey(None, self.HOTKEY_ID, mods, vk):
+            log.error("RegisterHotKey failed (err=%s) for %r", wa.last_error(), self._combo)
+            if self.on_error:   # 1409 = комбінацію вже зайняла інша програма
+                self.on_error(self._combo)
             return
+        self._registered = True
         log.info("Hotkey registered: %s", self._combo)
 
-        WM_HOTKEY = 0x0312
-        WM_QUIT = 0x0012
-
-        msg = wintypes.MSG()
+        msg = wa.W.MSG()
         try:
             while not self._stop.is_set():
-                r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                r = wa.GetMessageW(ctypes.byref(msg), None, 0, 0)
                 if r == 0 or r == -1:
                     break
-                if msg.message == WM_HOTKEY and msg.wParam == self.HOTKEY_ID:
+                if msg.message == wa.WM_HOTKEY and msg.wParam == self.HOTKEY_ID:
                     try:
                         self._action()
                     except Exception:
                         log.exception("hotkey action failed")
                 else:
-                    user32.TranslateMessage(ctypes.byref(msg))
-                    user32.DispatchMessageW(ctypes.byref(msg))
+                    wa.TranslateMessage(ctypes.byref(msg))
+                    wa.DispatchMessageW(ctypes.byref(msg))
         finally:
-            user32.UnregisterHotKey(None, self.HOTKEY_ID)
+            wa.UnregisterHotKey(None, self.HOTKEY_ID)
+            self._registered = False
 
     # ----------------------------------------------------------------- pynput
     def _run_pynput(self) -> None:
@@ -232,7 +245,7 @@ if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
 
-    _user32 = ctypes.windll.user32
+    from . import winapi as _wa
 
     INPUT_KEYBOARD = 1
     KEYEVENTF_KEYUP = 0x0002
@@ -272,7 +285,7 @@ if sys.platform == "win32":
             _make_input(VK_V, True),
             _make_input(VK_CONTROL, True),
         )
-        _user32.SendInput(4, inputs, ctypes.sizeof(_INPUT))
+        _wa.SendInput(4, inputs, ctypes.sizeof(_INPUT))
 
 
 # --------------------------------------------------------------------------- #
@@ -282,8 +295,8 @@ def get_foreground_hwnd() -> int:
     if sys.platform != "win32":
         return 0
     try:
-        import ctypes
-        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        from . import winapi as wa
+        hwnd = wa.GetForegroundWindow()
         return int(hwnd) if hwnd else 0
     except Exception:
         return 0
@@ -294,15 +307,17 @@ def restore_foreground(hwnd: int) -> None:
     if sys.platform != "win32" or not hwnd:
         return
     try:
-        import ctypes
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        from . import winapi as wa
+        user32 = wa       # ті самі назви функцій, але з правильними типами
+        kernel32 = wa
 
         SW_RESTORE = 9
+        if not wa.IsWindow(hwnd):
+            return
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
 
-        cur_fg = user32.GetForegroundWindow()
+        cur_fg = user32.GetForegroundWindow() or 0
         if cur_fg == hwnd:
             return
 

@@ -6,6 +6,7 @@ from typing import Callable, Optional
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
+from .i18n import tr
 from .logger import get
 from .paths import resources_dir
 
@@ -50,19 +51,46 @@ class Tray:
         on_clear: Callable[[], None],
         on_settings: Callable[[], None],
         on_quit: Callable[[], None],
+        on_pause: Callable[[], None] = lambda: None,
+        is_paused: Callable[[], bool] = lambda: False,
     ) -> None:
         self._icon: Optional[pystray.Icon] = None
+        self._is_paused = is_paused
+        self._base_icon = _load_icon()
+        # тексти — функції: меню перекладається на льоту після зміни мови
         menu = pystray.Menu(
-            pystray.MenuItem("Open history", lambda *_: on_show(), default=True),
-            pystray.MenuItem("Settings", lambda *_: on_settings()),
+            pystray.MenuItem(lambda _i: tr("tray_open"), lambda *_: on_show(), default=True),
+            pystray.MenuItem(lambda _i: tr("tray_settings"), lambda *_: on_settings()),
+            pystray.MenuItem(lambda _i: tr("tray_pause"), lambda *_: on_pause(),
+                             checked=lambda _i: is_paused()),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Clear history", lambda *_: on_clear()),
+            pystray.MenuItem(lambda _i: tr("tray_clear"), lambda *_: on_clear()),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Quit", lambda *_: on_quit()),
+            pystray.MenuItem(lambda _i: tr("tray_quit"), lambda *_: on_quit()),
         )
-        self._icon = pystray.Icon(
-            "MariClip", icon=_load_icon(), title="MariClip", menu=menu
-        )
+        self._icon = pystray.Icon("MariClip", icon=self._current_icon(), title=self._title(), menu=menu)
+
+    def _title(self) -> str:
+        return tr("tray_tip_paused") if self._is_paused() else tr("tray_tip")
+
+    def _current_icon(self) -> Image.Image:
+        if not self._is_paused():
+            return self._base_icon
+        img = self._base_icon.copy().convert("RGBA")   # на паузі — сіра іконка
+        gray = img.convert("LA").convert("RGBA")
+        gray.putalpha(img.getchannel("A").point(lambda a: int(a * 0.7)))
+        return gray
+
+    def refresh(self) -> None:
+        """Оновити підказку, іконку та тексти меню (пауза, мова)."""
+        if self._icon is None:
+            return
+        try:
+            self._icon.icon = self._current_icon()
+            self._icon.title = self._title()
+            self._icon.update_menu()
+        except Exception:
+            log.debug("tray refresh failed", exc_info=True)
 
     def run(self) -> None:
         """Blocks the caller — pystray wants to own the main thread on Windows."""
