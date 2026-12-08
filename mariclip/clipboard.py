@@ -65,13 +65,19 @@ if sys.platform == "win32":
     _FMT_VIEWER_IGNORE = wa.RegisterClipboardFormatW("Clipboard Viewer Ignore")
     _FMT_CAN_INCLUDE = wa.RegisterClipboardFormatW("CanIncludeInClipboardHistory")
 
-    def _open_clipboard() -> bool:
-        # OpenClipboard can briefly fail if another process is holding it.
-        for _ in range(10):
+    def _open_clipboard(budget: float = 0.6) -> bool:
+        # Одразу після зміни буфер часто тримають інші програми: служба журналу буфера Windows,
+        # хмарний буфер, сама програма-джерело (Office, браузери дописують HTML/RTF).
+        # Раніше чекали лише 50 мс і мовчки здавалися — слово не потрапляло в історію.
+        deadline = time.monotonic() + budget
+        delay = 0.005
+        while True:
             if wa.OpenClipboard(None):
                 return True
-            time.sleep(0.005)
-        return False
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(delay)
+            delay = min(delay * 2, 0.05)
 
     def _is_private() -> bool:
         """Викликати при відкритому буфері."""
@@ -89,8 +95,9 @@ if sys.platform == "win32":
         return False
 
     def _win_read(check_private: bool = True) -> tuple[str, bool]:
-        """(текст, приватний?)"""
+        """(текст, приватний?). Якщо буфер не вдалося відкрити — ("", False)."""
         if not _open_clipboard():
+            log.warning("clipboard is busy (held by another program) — read failed")
             return "", False
         try:
             private = check_private and _is_private()
@@ -176,6 +183,10 @@ class ClipboardWatcher:
             except Exception:
                 pass
 
+    def reset_last(self) -> None:
+        """Після очищення історії той самий текст, скопійований знову, має записатися."""
+        self._last_text = ""
+
     def ignore_next(self, text: str) -> None:
         """Tell the watcher to swallow the next change if it matches `text`."""
         self._ignore_text = text
@@ -184,12 +195,15 @@ class ClipboardWatcher:
     def _emit(self, text: str) -> None:
         if not text:
             return
+        # спершу «свій» запис (вставлення з історії), інакше позначка могла залишитися
+        # й проковтнути наступне справжнє копіювання того самого тексту
+        if self._ignore_text is not None and text == self._ignore_text:
+            self._ignore_text = None
+            self._last_text = text
+            return
         if text == self._last_text:
             return
         self._last_text = text
-        if self._ignore_text is not None and text == self._ignore_text:
-            self._ignore_text = None
-            return
         try:
             self._cb(text)
         except Exception:
@@ -198,6 +212,12 @@ class ClipboardWatcher:
     def _read_and_emit(self) -> None:
         if sys.platform == "win32":
             txt, private = _win_read(check_private=True)
+            # буфер ще зайнятий або текст ще не готовий (відкладене формування) — кілька повторів
+            for pause in (0.08, 0.2, 0.4):
+                if txt or private or self._stop.is_set() or not self._text_available():
+                    break
+                time.sleep(pause)
+                txt, private = _win_read(check_private=True)
             if private and self._skip_private():
                 self._last_text = txt  # не реагувати й на повтор цього ж вмісту
                 log.info("clipboard content marked private — skipped")
@@ -206,6 +226,13 @@ class ClipboardWatcher:
             txt = read_text()
         if txt:
             self._emit(txt)
+
+    @staticmethod
+    def _text_available() -> bool:
+        try:
+            return bool(wa.IsClipboardFormatAvailable(13))   # CF_UNICODETEXT
+        except Exception:
+            return True
 
     def _run_poll(self) -> None:
         self.mode = "poll"

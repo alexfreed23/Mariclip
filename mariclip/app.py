@@ -261,6 +261,7 @@ class App:
             from tkinter import messagebox
             if messagebox.askyesno(tr("clear_title"), tr("clear_q"), parent=self._tk_root):
                 self._history.clear()
+                self._watcher.reset_last()
                 if self._history_ui is not None:
                     self._history_ui.mark_dirty()
         self._dispatch(_do)
