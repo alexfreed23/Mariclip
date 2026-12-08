@@ -6,6 +6,7 @@ from typing import Callable, Optional
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
+from . import __version__
 from .i18n import tr
 from .logger import get
 from .paths import resources_dir
@@ -71,7 +72,7 @@ class Tray:
         self._icon = pystray.Icon("MariClip", icon=self._current_icon(), title=self._title(), menu=menu)
 
     def _title(self) -> str:
-        return tr("tray_tip_paused") if self._is_paused() else tr("tray_tip")
+        return (tr("tray_tip_paused") if self._is_paused() else tr("tray_tip")).replace("MariClip", f"MariClip {__version__}", 1)
 
     def _current_icon(self) -> Image.Image:
         if not self._is_paused():

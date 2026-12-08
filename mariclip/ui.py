@@ -404,7 +404,7 @@ class SettingsDialog:
     def _build(self) -> None:
         pal = _palette(str(self._cfg.get("theme", "light")))
         win = tk.Toplevel(self._root)
-        win.title(tr("set_title"))
+        win.title(f'{tr("set_title")}  ·  {__version__}')
         win.configure(bg=pal["bg"])
         win.resizable(False, False)
         self._win = win

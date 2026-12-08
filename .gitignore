@@ -1,18 +1,13 @@
+# середовища
 .venv/
 .venv-build/
 venv/
-build/
-dist/
 __pycache__/
 *.pyc
+
+# результати збирання (інсталятори — у GitHub Releases, не в git)
+build/
+dist/
 installer_output/
+
 *.log
-personnel_archive/
-uploaded_files/
-temp_pages/
-temp_pdf_pages/
-*.xlsx
-*.db
-data/
-backups/
-installer_output/

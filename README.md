@@ -32,10 +32,11 @@ python run.py
 ## Build a Windows .exe
 
 ```cmd
-build_windows.bat
+build.bat
 ```
 
-Produces `dist\MariClip.exe` (~15 MB, self-contained, no Python needed to run).
+Produces `dist\MariClip\MariClip.exe` and `installer_output\MariClip_Setup_<version>.exe`
+(see «Збірка програми та інсталятора» below).
 
 ## Settings
 
@@ -85,3 +86,22 @@ MIT © 2026 Oleksii Horbachevskyi
 `installer_output\MariClip_Setup_<версія>.exe` (українською, без прав адміністратора;
 закриває запущену MariClip перед оновленням; під час видалення прибирає автозапуск і питає,
 чи видаляти історію).
+
+### Версії
+
+Версія задається **в одному місці** — `mariclip/__init__.py` (`__version__`), формат `X.Y.Z`:
+- **Z** (patch) — виправлення без нових можливостей;
+- **Y** (minor) — нові можливості;
+- **X** (major) — великі зміни (новий формат історії, інший інтерфейс).
+
+`packaginguild.py` сам підставляє версію у властивості exe, в інсталятор і в назву файлу.
+Версію видно в підказці іконки в треї та в заголовку вікна налаштувань.
+
+```cmd
+py -3.13 packaginguild.py --bump patch    :: 2.1.1 -> 2.1.2 і зібрати
+py -3.13 packaginguild.py --bump minor    :: 2.1.1 -> 2.2.0 і зібрати
+build.bat                                     :: зібрати поточну версію
+```
+
+Випуск: зібрати → допис у `CHANGELOG.md` → коміт → `git tag v<версія>` → `git push --follow-tags`.
+Інсталятор у git не зберігається — його можна прикласти до GitHub Release з тим самим тегом.

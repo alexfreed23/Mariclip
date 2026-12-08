@@ -1,6 +1,9 @@
 ﻿; Інсталятор MariClip (Inno Setup 6/7). Збирається через build.py.
 #define AppName "MariClip"
-#define AppVersion "2.1.0"
+; версія приходить з build.py (/DAppVersion=…) — єдине джерело: mariclip/__init__.py
+#ifndef AppVersion
+  #error Збирайте через packaging\build.py — він передає версію
+#endif
 #define AppExe "MariClip.exe"
 #define AppPublisher "Oleksii Horbachevskyi"
 
