@@ -95,6 +95,8 @@ class Tray:
         on_quit: Callable[[], None],
         on_pause: Callable[[], None] = lambda: None,
         is_paused: Callable[[], bool] = lambda: False,
+        on_export: Callable[[], None] = lambda: None,
+        on_import: Callable[[], None] = lambda: None,
     ) -> None:
         self._icon: Optional[pystray.Icon] = None
         self._is_paused = is_paused
@@ -106,6 +108,8 @@ class Tray:
             pystray.MenuItem(lambda _i: tr("tray_pause"), lambda *_: on_pause(),
                              checked=lambda _i: is_paused()),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(lambda _i: tr("tray_export"), lambda *_: on_export()),
+            pystray.MenuItem(lambda _i: tr("tray_import"), lambda *_: on_import()),
             pystray.MenuItem(lambda _i: tr("tray_clear"), lambda *_: on_clear()),
             pystray.MenuItem(lambda _i: tr("tray_about"), _about_menu()),
             pystray.Menu.SEPARATOR,

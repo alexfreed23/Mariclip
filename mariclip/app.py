@@ -23,13 +23,15 @@ from typing import Callable, Optional
 
 from . import __version__
 from .clipboard import ClipboardWatcher, signal_running_instance, write_text
-from .config import Config, compile_patterns, is_ignored
+from . import sysinfo, updates
+from .config import Config, compile_patterns, is_excluded_app, is_ignored
 from .history import History, Item, read_legacy_db
 from .hotkey import HotkeyManager, get_foreground_hwnd, restore_foreground, send_paste
 from .i18n import set_language, tr
 from .logger import get, setup
 from .paths import app_dir
 from .tray import Tray
+from .textutil import one_line
 from .ui import HistoryWindow, SettingsDialog
 
 log = get("app")
@@ -93,7 +95,8 @@ class App:
         self._cfg = Config()
         set_language(str(self._cfg.get("language", "uk")))
         self._history = History(max_items=int(self._cfg.get("max_history", 50)),
-                                persist=bool(self._cfg.get("persist_history", True)))
+                                persist=bool(self._cfg.get("persist_history", True)),
+                                encrypt=self._want_encrypt())
         self._patterns = self._compile_patterns()
         self._watcher = ClipboardWatcher(
             self._on_clipboard_change,
@@ -108,6 +111,7 @@ class App:
         self._history_ui: Optional[HistoryWindow] = None
         self._settings_ui: Optional[SettingsDialog] = None
         self._target_hwnd: int = 0
+        self._anchor: Optional[tuple[int, int]] = None
 
         self._tray = Tray(
             on_show=lambda: self._dispatch(self._open_history),
@@ -116,6 +120,8 @@ class App:
             on_quit=self._quit,
             on_pause=self._toggle_pause,
             is_paused=lambda: bool(self._cfg.get("paused", False)),
+            on_export=lambda: self._dispatch(self._export_history),
+            on_import=lambda: self._dispatch(self._import_history),
         )
         self._shutting_down = threading.Event()
 
@@ -135,6 +141,7 @@ class App:
 
         self._watcher.start()
         self._hotkey.start()
+        self._dispatch(self._after_start)
 
         try:
             self._tray.run()        # blocks main thread
@@ -175,6 +182,85 @@ class App:
                 log.exception("legacy import failed")
         self._cfg.set("migrated_from_db", True)
 
+    def _want_encrypt(self) -> bool:
+        return bool(self._cfg.get("encrypt_history", True)) and sysinfo.can_encrypt()
+
+    def _after_start(self) -> None:
+        """Після появи Tk: попередження, питання про стару базу, автоочищення, перевірка оновлень."""
+        if self._history.load_error:
+            self._warn(tr("unreadable"))
+        self._ask_remove_legacy_db()
+        self._autoclean_tick()
+        if self._tk_root is not None:
+            self._tk_root.after(30_000, self._check_updates)
+
+    def _ask_remove_legacy_db(self) -> None:
+        db = app_dir() / "history.db"
+        if self._cfg.get("legacy_db_asked", False) or not self._cfg.get("migrated_from_db", False) or not db.exists():
+            return
+        self._cfg.set("legacy_db_asked", True)
+        from tkinter import messagebox
+        mb = max(1, round(db.stat().st_size / 1024 / 1024))
+        if messagebox.askyesno("MariClip", tr("legacy_q", mb=mb), parent=self._tk_root):
+            ok = sysinfo.to_recycle_bin(db)
+            log.info("legacy history.db moved to Recycle Bin: %s", ok)
+
+    def _autoclean_tick(self) -> None:
+        days = float(self._cfg.get("autoclean_days", 0) or 0)
+        if days > 0:
+            n = self._history.remove_older_than(days)
+            if n:
+                log.info("autoclean removed %s items", n)
+                if self._history_ui is not None:
+                    self._history_ui.mark_dirty()
+        if self._tk_root is not None:
+            self._tk_root.after(3600_000, self._autoclean_tick)
+
+    def _check_updates(self) -> None:
+        if not self._cfg.get("check_updates", True) or not updates.due(self._cfg.get("last_update_check", 0)):
+            return
+
+        def work():
+            remote = updates.latest_version()
+            self._cfg.set("last_update_check", time.time())
+            if updates.should_notify(remote, __version__, str(self._cfg.get("notified_version", ""))):
+                self._dispatch(lambda: self._notify_update(remote))
+        threading.Thread(target=work, daemon=True, name="UpdateCheck").start()
+
+    def _notify_update(self, remote: str) -> None:
+        self._cfg.set("notified_version", remote)
+        from tkinter import messagebox
+        if messagebox.askyesno("MariClip", tr("update_q", v=remote, cur=__version__), parent=self._tk_root):
+            import webbrowser
+            webbrowser.open(updates.RELEASES_URL)
+
+    def _export_history(self) -> None:
+        from tkinter import filedialog, messagebox
+        path = filedialog.asksaveasfilename(parent=self._tk_root, defaultextension=".json",
+                                            initialfile=f"MariClip-{time.strftime('%Y-%m-%d')}.json",
+                                            filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            n = self._history.export_file(path)
+            messagebox.showinfo("MariClip", tr("export_done", n=n, path=path), parent=self._tk_root)
+        except Exception as exc:
+            messagebox.showerror("MariClip", tr("import_bad", err=exc), parent=self._tk_root)
+
+    def _import_history(self) -> None:
+        from tkinter import filedialog, messagebox
+        path = filedialog.askopenfilename(parent=self._tk_root, filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            n = self._history.import_file(path)
+        except Exception as exc:
+            messagebox.showerror("MariClip", tr("import_bad", err=exc), parent=self._tk_root)
+            return
+        if self._history_ui is not None:
+            self._history_ui.mark_dirty()
+        messagebox.showinfo("MariClip", tr("import_done", n=n), parent=self._tk_root)
+
     # ------------------------------------------------------------------ Tk
     def _tk_mainloop(self) -> None:
         root = tk.Tk()
@@ -184,7 +270,9 @@ class App:
             "Tk callback error", exc_info=(et, ev, tb))
         self._tk_root = root
 
-        self._history_ui = HistoryWindow(root, self._history, self._cfg, on_pick=self._on_pick)
+        self._history_ui = HistoryWindow(
+            root, self._history, self._cfg, on_pick=self._on_pick,
+            on_pin_full=lambda: self._warn(tr("pin_full", n=History.MAX_PINNED)))
         self._settings_ui = SettingsDialog(root, self._cfg, on_saved=self._on_settings_saved)
 
         self._tk_ready.set()
@@ -216,7 +304,11 @@ class App:
         if is_ignored(text, self._patterns):
             log.info("clipboard text matches an ignore pattern — skipped")
             return
-        item = self._history.add(text)
+        app = sysinfo.clipboard_source_app()
+        if is_excluded_app(app, self._cfg.get("excluded_apps", [])):
+            log.info("clipboard text from excluded app %s — skipped", app)
+            return
+        item = self._history.add(text, app=app)
         if item is not None and self._history_ui is not None:
             self._history_ui.mark_dirty()
 
@@ -224,10 +316,23 @@ class App:
         # Snapshot target hwnd IMMEDIATELY on the hotkey thread; by the
         # time Tk shows us, the real foreground is already us.
         self._target_hwnd = get_foreground_hwnd()
+        self._anchor = self._find_anchor(self._target_hwnd)
         self._dispatch(self._open_history)
+
+    def _find_anchor(self, hwnd: int) -> Optional[tuple[int, int]]:
+        """Точка, біля якої показати вікно: текстовий курсор / миша / None (центр)."""
+        pos = str(self._cfg.get("window_pos", "caret"))
+        if pos == "center":
+            return None
+        if pos == "caret":
+            p = sysinfo.caret_pos(hwnd)
+            if p is not None:
+                return p
+        return sysinfo.cursor_pos()
 
     def _open_history_from_hotkey(self) -> None:
         self._target_hwnd = get_foreground_hwnd()
+        self._anchor = self._find_anchor(self._target_hwnd)
         self._open_history()
 
     def _open_history(self) -> None:
@@ -235,7 +340,8 @@ class App:
             return
         if self._target_hwnd == 0:
             self._target_hwnd = get_foreground_hwnd()
-        self._history_ui.show()
+        anchor, self._anchor = self._anchor, None
+        self._history_ui.show(anchor)
         log.info("history window shown (%s items)", len(self._history))
 
     def _open_settings(self) -> None:
@@ -259,7 +365,7 @@ class App:
                     self._history_ui.mark_dirty()
         self._dispatch(_do)
 
-    def _on_pick(self, item: Item) -> None:
+    def _on_pick(self, item: Item, as_one_line: bool = False) -> None:
         """
         Called from the Tk thread when the user hits Enter / double-click.
         The clipboard write + paste run in a short-lived worker thread so Tk never blocks.
@@ -268,10 +374,12 @@ class App:
         self._target_hwnd = 0
         auto_paste = bool(self._cfg.get("paste_on_select", True))
 
+        text = one_line(item.text) if as_one_line else item.text
+
         def _work():
             # Tell the watcher to ignore the next change — it's us.
-            self._watcher.ignore_next(item.text)
-            if not write_text(item.text):
+            self._watcher.ignore_next(text)
+            if not write_text(text):
                 log.warning("clipboard write failed")
                 return
             self._history.touch(item.digest)
@@ -298,6 +406,8 @@ class App:
         persist = bool(self._cfg.get("persist_history", True))
         if persist != self._history.persist:
             self._history.set_persist(persist)
+        if self._want_encrypt() != self._history.encrypt:
+            self._history.set_encrypt(self._want_encrypt())
         self._patterns = self._compile_patterns()
         set_autostart(bool(self._cfg.get("autostart", False)))
         set_language(str(self._cfg.get("language", "uk")))

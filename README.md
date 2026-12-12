@@ -1,26 +1,41 @@
-# MariClip 2.0 — Fast Clipboard Manager
+# MariClip 2.2 — Fast Clipboard Manager
 
-Tiny, fast, tray-only clipboard manager. **Ctrl+Alt+V → pick → Enter → pasted.**
+Tiny, fast, tray-only clipboard manager for Windows. **Ctrl+Alt+V → pick → Enter → pasted.**
 
 ## How it works
 
-1. **Copy anything** anywhere — it lands in MariClip's in-memory history.
-2. **Press `Ctrl+Alt+V`** — the history window pops up on top of your current app.
-3. **↑ / ↓** to navigate, **type to filter**.
-4. **Enter** or **double-click** — selected text is written to the clipboard **and pasted** into the window you were just using.
-5. **Esc** hides the window. MariClip keeps running in the system tray.
+1. **Copy text** anywhere — it lands in MariClip's history (with the program it came from).
+2. **Press `Ctrl+Alt+V`** — the history window pops up next to your text cursor (or mouse, or centered).
+3. **↑ / ↓** to navigate, **type to filter**. The search ignores the keyboard layout
+   (`ghbdsn` finds «привіт»), and `@chrome` shows only items copied from Chrome.
+4. **Enter**, **double-click** or **1–9** — the item is written to the clipboard **and pasted** into
+   the window you were just using. **Shift+Enter** pastes it as a single line.
+5. **Ctrl+P** pins an item: pinned items stay on top, are never pushed out by the limit and survive «Clear».
+6. Right-click an item for the menu; the panel under the list shows the full text, its length and source.
+7. **Esc** hides the window. MariClip keeps running in the system tray.
+
+## Privacy
+
+- Content marked private by password managers (KeePass, Bitwarden, 1Password…) is never recorded.
+- Nothing is recorded from programs in the exclusion list, or text matching your patterns
+  (lines like `password: …`, card numbers).
+- History on disk is **encrypted with your Windows account key (DPAPI)** — another account or a copied
+  file can't read it. You can also keep history in memory only, pause recording or auto-delete old items.
+- The only network request is the weekly update check (an anonymous GET to the GitHub API); it can be
+  turned off.
 
 ## What's fast about it
 
 - **Event-driven clipboard watcher** on Windows (`AddClipboardFormatListener`) — zero CPU in idle, no polling.
-- **In-memory ring buffer** (default 50 items) — no SQLite, no disk I/O on hot paths.
+- **In-memory history** (default 50 items, up to 500 + up to 200 pinned) — no database, no disk I/O on hot paths.
 - **JSON persistence debounced** — history flushed to disk 2 s after the last change, not per event.
 - **Pre-built UI** — window created once at startup, `show()` is just `deiconify()`.
-- **Native Win32 hotkey** (`RegisterHotKey`) — more reliable than pynput hooks, instant registration.
-- **Native `SendInput`** for Ctrl+V — ~100× faster than `pynput.Controller`.
-- **AttachThreadInput** focus trick — the window always appears on top; the paste always lands in the right app.
+- **Native Win32 hotkey** (`RegisterHotKey`) and **`SendInput`** for Ctrl+V.
 
-## Install (from source)
+## Install
+
+Download `MariClip_Setup_<version>.exe` from [Releases](https://github.com/alexfreed23/Mariclip/releases)
+(no admin rights needed). From source:
 
 ```cmd
 python -m venv venv
@@ -35,32 +50,50 @@ python run.py
 build.bat
 ```
 
-Produces `dist\MariClip\MariClip.exe` and `installer_output\MariClip_Setup_<version>.exe`
-(see «Збірка програми та інсталятора» below).
+Runs the tests, then produces `dist\MariClip\MariClip.exe` and `installer_output\MariClip_Setup_<version>.exe`.
 
 ## Settings
 
-Tray menu → **About** shows the version and opens the data folder, the log file and the GitHub page.
+Tray menu → **Settings**:
+- **Global hotkey** — `ctrl+alt+v`, `ctrl+shift+space`, `f9`, …
+- **Max history items** — 5 to 500 (default 50); pinned items don't count.
+- **Theme** (light / dark), **language** (Ukrainian / English), **where to show the window**.
+- **Auto-paste after selection**, **start with Windows**, **skip password-manager content**,
+  **keep history on disk**, **encrypt history**, **weekly update check**.
+- **Delete items older than N days**, **ignore patterns** (regex), **excluded programs** (exe names).
 
-Right-click the tray icon → **Settings**:
-- **Global hotkey** — anything parseable (`ctrl+alt+v`, `ctrl+shift+space`, `win+v`, `f9`, …).
-- **Max history items** — 5 to 200. Default 50.
-- **Theme** — light / dark.
-- **Auto-paste after selection** — turn off if you only want copy, no paste.
+Tray menu also has **Export / Import history** (JSON, e.g. to move to another PC — the export file is
+not encrypted), **Pause**, **Clear history** (pinned items stay) and **About** (version, data folder,
+log file, GitHub page).
 
 ## Files
 
-| Path                                      | What                     |
-|-------------------------------------------|--------------------------|
-| `%APPDATA%\MariClip\config.json`          | Settings                 |
-| `%APPDATA%\MariClip\history.json`         | Clipboard history dump   |
-| `%APPDATA%\MariClip\mariclip.log`         | Rotating log (512 KB)    |
+| Path                                      | What                                  |
+|-------------------------------------------|---------------------------------------|
+| `%APPDATA%\MariClip\config.json`          | Settings                              |
+| `%APPDATA%\MariClip\history.json`         | History (DPAPI-encrypted by default)  |
+| `%APPDATA%\MariClip\mariclip.log`         | Rotating log (512 KB)                 |
 
 ## License
 
 MIT © 2026 Oleksii Horbachevskyi
 
 ---
+
+## MariClip 2.2 — що нового (українською)
+
+- **Закріплені записи** (`Ctrl+P` або меню запису): завжди зверху, не витісняються лімітом,
+  не стираються «Очистити історію».
+- **Швидкий вибір цифрою**: `1`–`9` у списку (`Alt+1`…`9` з поля пошуку) — вставити запис.
+- **Вставити одним рядком** (`Shift+Enter` або меню) — без переносів і табуляцій.
+- **Повний текст** вибраного запису під списком, кількість символів і рядків.
+- **Пошук без урахування розкладки**: «ghbdsn» знаходить «привіт»; `@chrome` — лише записи з Chrome.
+- **Звідки скопійовано**: назва програми біля запису, фільтр за нею; **список програм-виключень**
+  (KeePass, Bitwarden… — з них нічого не записується).
+- **Вікно біля текстового курсора** або миші (налаштування), на тому моніторі, де ви працюєте.
+- **Шифрування історії** ключем облікового запису Windows (DPAPI), **автоочищення** старих записів,
+  **експорт / імпорт** історії.
+- **Перевірка оновлень** раз на тиждень (вимикається), пропозиція перемістити стару `history.db` у Кошик.
 
 ## MariClip 2.1 — що змінилося (українською)
 
@@ -96,12 +129,12 @@ MIT © 2026 Oleksii Horbachevskyi
 - **Y** (minor) — нові можливості;
 - **X** (major) — великі зміни (новий формат історії, інший інтерфейс).
 
-`packaginguild.py` сам підставляє версію у властивості exe, в інсталятор і в назву файлу.
+`packaging\build.py` сам підставляє версію у властивості exe, в інсталятор і в назву файлу.
 Версію видно в підказці іконки в треї та в заголовку вікна налаштувань.
 
 ```cmd
-py -3.13 packaginguild.py --bump patch    :: 2.1.1 -> 2.1.2 і зібрати
-py -3.13 packaginguild.py --bump minor    :: 2.1.1 -> 2.2.0 і зібрати
+py -3.13 packaging\build.py --bump patch    :: 2.1.1 -> 2.1.2 і зібрати
+py -3.13 packaging\build.py --bump minor    :: 2.1.1 -> 2.2.0 і зібрати
 build.bat                                     :: зібрати поточну версію
 ```
 

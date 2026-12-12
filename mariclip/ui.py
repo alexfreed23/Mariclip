@@ -23,6 +23,9 @@ from .history import History, Item
 from .hotkey import _parse, force_window_foreground
 from .i18n import tr
 from .logger import get
+from .textutil import matches, parse_query
+
+PIN_MARK = "★"
 
 log = get("ui")
 
@@ -63,6 +66,32 @@ def _format_ts(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
+def row_text(i: int, it: Item) -> str:
+    """Рядок списку: номер 1–9 для швидкого вибору, ★ для закріплених, текст в один рядок, час."""
+    num = f"{i + 1}  " if i < 9 else "    "
+    mark = PIN_MARK + " " if it.pinned else ""
+    preview = " ".join(it.text.split())
+    if len(preview) > 100:
+        preview = preview[:99] + "…"
+    return f"{num}{mark}{preview}    ·  {_format_ts(it.ts)}"
+
+
+def place_near(anchor: tuple[int, int], size: tuple[int, int], screen: tuple[int, int, int, int],
+               gap: int = 8) -> tuple[int, int]:
+    """Ліва верхня точка вікна size=(w, h) під точкою anchor; якщо не влазить — над нею / лівіше.
+    screen = (x, y, ширина, висота) віртуального екрана."""
+    ax, ay = anchor
+    w, h = size
+    sx, sy, sw, sh = screen
+    x = ax
+    y = ay + gap
+    if y + h > sy + sh:
+        y = ay - h - gap * 3          # над курсором
+    x = min(max(sx, x), sx + sw - w)
+    y = min(max(sy, y), sy + sh - h)
+    return x, y
+
+
 # --------------------------------------------------------------------------- #
 # History window
 # --------------------------------------------------------------------------- #
@@ -78,12 +107,14 @@ class HistoryWindow:
         root: tk.Tk,
         history: History,
         config: Config,
-        on_pick: Callable[[Item], None],
+        on_pick: Callable[[Item, bool], None],
+        on_pin_full: Callable[[], None] = lambda: None,
     ) -> None:
         self._root = root
         self._history = history
         self._cfg = config
-        self._on_pick = on_pick
+        self._on_pick = on_pick          # (запис, одним рядком?)
+        self._on_pin_full = on_pin_full
 
         self._pal = _palette(str(config.get("theme", "light")))
         self._items: list[Item] = []        # order matches listbox rows
@@ -94,6 +125,9 @@ class HistoryWindow:
         self._listbox: Optional[tk.Listbox] = None
         self._search_var: Optional[tk.StringVar] = None
         self._count_var: Optional[tk.StringVar] = None
+        self._info_var: Optional[tk.StringVar] = None
+        self._preview: Optional[tk.Text] = None
+        self._menu: Optional[tk.Menu] = None
 
         self._build()
         self._refresh()
@@ -102,7 +136,9 @@ class HistoryWindow:
         self._win.withdraw()
 
     # --------------------------------------------------- public
-    def show(self) -> None:
+    def show(self, anchor: Optional[tuple[int, int]] = None) -> None:
+        """anchor — точка на екрані (текстовий курсор або миша), біля якої з'являється вікно;
+        None — у центрі."""
         if self._win is None:
             return
         if self._dirty:
@@ -111,8 +147,7 @@ class HistoryWindow:
         self._win.deiconify()
         self._win.lift()
         self._win.attributes("-topmost", True)
-        # Center on screen.
-        self._center()
+        self._place(anchor)
         if sys.platform == "win32":
             try:
                 hwnd = int(self._win.wm_frame(), 16)
@@ -127,6 +162,7 @@ class HistoryWindow:
             self._listbox.activate(0)
             self._listbox.see(0)
             self._listbox.focus_set()
+        self._update_preview()
         # Drop topmost so other apps can cover us normally.
         self._win.after(200, lambda: self._safe_topmost_off())
 
@@ -216,22 +252,55 @@ class HistoryWindow:
         scrollbar.config(command=lb.yview)
         self._listbox = lb
 
-        # Footer with count + hint.
+        # Повний текст вибраного запису + лічильник символів і програма-джерело.
+        pv = tk.Text(win, height=4, wrap="word", bg=self._pal["bg2"], fg=self._pal["fg"],
+                     relief="flat", highlightthickness=1, highlightbackground=self._pal["border"],
+                     font=("Segoe UI", 9), padx=6, pady=4, takefocus=0, cursor="arrow")
+        pv.pack(fill="x", padx=10, pady=(0, 4))
+        pv.configure(state="disabled")
+        self._preview = pv
+
+        self._info_var = tk.StringVar(value="")
         self._count_var = tk.StringVar(value=tr("items", n=0))
         footer = tk.Frame(win, bg=self._pal["bg"])
-        footer.pack(fill="x", padx=10, pady=(0, 8))
-        tk.Label(
-            footer, textvariable=self._count_var, bg=self._pal["bg"],
-            fg=self._pal["muted"], font=("Segoe UI", 8),
-        ).pack(side="left")
-        tk.Label(
-            footer, text=tr("hint"),
-            bg=self._pal["bg"], fg=self._pal["muted"], font=("Segoe UI", 8),
-        ).pack(side="right")
+        footer.pack(fill="x", padx=10, pady=(0, 2))
+        tk.Label(footer, textvariable=self._count_var, bg=self._pal["bg"],
+                 fg=self._pal["muted"], font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(footer, textvariable=self._info_var, bg=self._pal["bg"],
+                 fg=self._pal["muted"], font=("Segoe UI", 8)).pack(side="right")
+        for key in ("hint", "hint2"):
+            tk.Label(win, text=tr(key), bg=self._pal["bg"], fg=self._pal["muted"], font=("Segoe UI", 8),
+                     anchor="w").pack(fill="x", padx=10, pady=(0, 6 if key == "hint2" else 0))
+
+        menu = tk.Menu(win, tearoff=0)
+        self._menu = menu
 
         # ---- bindings ----
         def _activate(_e=None):
             self._pick_selected()
+            return "break"
+
+        def _activate_line(_e=None):
+            self._pick_selected(one_line=True)
+            return "break"
+
+        def _pin(_e=None):
+            self._toggle_pin()
+            return "break"
+
+        def _digit(e):
+            idx = int(e.char) - 1
+            if 0 <= idx < lb.size():
+                self._select(idx)
+                self._pick_selected()
+            return "break"
+
+        def _menu_at(e=None):
+            if e is not None and getattr(e, "y", None) is not None and e.widget is lb and e.type == tk.EventType.ButtonPress:
+                idx = lb.nearest(e.y)
+                if idx >= 0:
+                    self._select(idx)
+            self._show_menu(e)
             return "break"
 
         def _delete(_e=None):
@@ -249,12 +318,26 @@ class HistoryWindow:
         lb.bind("<Double-Button-1>", _activate)
         lb.bind("<Delete>", _delete)
         lb.bind("<Control-f>", _focus_entry)
+        lb.bind("<Shift-Return>", _activate_line)
+        lb.bind("<Control-p>", _pin)
+        lb.bind("<Button-3>", _menu_at)
+        lb.bind("<App>", _menu_at)
+        lb.bind("<Shift-F10>", _menu_at)
+        lb.bind("<<ListboxSelect>>", lambda e: self._update_preview())
+        for d in "123456789":
+            lb.bind(d, _digit)
+            lb.bind(f"<KP_{d}>", lambda e, d=d: _digit(type("E", (), {"char": d})()))
 
         # Entry: Enter also pastes; ↑/↓ move list selection; typing filters.
         entry.bind("<Return>", _activate)
         entry.bind("<KP_Enter>", _activate)
+        entry.bind("<Shift-Return>", _activate_line)
+        entry.bind("<Control-p>", _pin)
         entry.bind("<Down>", lambda e: (self._move_sel(+1), "break"))
         entry.bind("<Up>", lambda e: (self._move_sel(-1), "break"))
+        # у полі пошуку цифри — це текст; Alt+1…9 вставляє запис
+        for d in "123456789":
+            entry.bind(f"<Alt-Key-{d}>", lambda e, d=d: _digit(type("E", (), {"char": d})()))
 
         # Window-level: Esc hides.
         win.bind("<Escape>", lambda e: self.hide())
@@ -269,20 +352,107 @@ class HistoryWindow:
         except tk.TclError:
             pass
 
-    def _center(self) -> None:
+    def _place(self, anchor: Optional[tuple[int, int]] = None) -> None:
         if self._win is None:
             return
         try:
             self._win.update_idletasks()
             w = self._win.winfo_width() or int(self._cfg.get("window_width", 480))
             h = self._win.winfo_height() or int(self._cfg.get("window_height", 420))
-            sw = self._win.winfo_screenwidth()
-            sh = self._win.winfo_screenheight()
-            x = max(0, (sw - w) // 2)
-            y = max(0, (sh - h) // 3)
-            self._win.geometry(f"+{x}+{y}")
+            if anchor is None:
+                sw0, sh0 = self._win.winfo_screenwidth(), self._win.winfo_screenheight()
+                x, y = max(0, (sw0 - w) // 2), max(0, (sh0 - h) // 3)
+            else:
+                from .sysinfo import work_area
+                # межі монітора, на якому курсор (може мати від'ємні координати)
+                area = work_area(anchor) or (0, 0, self._win.winfo_screenwidth(), self._win.winfo_screenheight())
+                x, y = place_near(anchor, (w, h), area)
+            self._win.geometry(f"+{x}+{y}")   # «+-330» — від'ємна координата (монітор зліва / згори)
         except tk.TclError:
             pass
+
+    def _select(self, idx: int) -> None:
+        lb = self._listbox
+        if lb is None or not (0 <= idx < lb.size()):
+            return
+        lb.selection_clear(0, "end")
+        lb.selection_set(idx)
+        lb.activate(idx)
+        lb.see(idx)
+        self._update_preview()
+
+    def _current(self) -> Optional[Item]:
+        lb = self._listbox
+        if lb is None:
+            return None
+        cur = lb.curselection()
+        if not cur and lb.size() > 0:
+            cur = (0,)
+        if not cur or cur[0] >= len(self._items):
+            return None
+        return self._items[cur[0]]
+
+    def _update_preview(self) -> None:
+        pv, it = self._preview, self._current()
+        if pv is None:
+            return
+        pv.configure(state="normal")
+        pv.delete("1.0", "end")
+        info = ""
+        if it is not None:
+            pv.insert("1.0", it.text[:5000] + ("…" if len(it.text) > 5000 else ""))
+            parts = [tr("chars", n=len(it.text))]
+            nl = it.text.count("\n") + 1
+            if nl > 1:
+                parts.append(tr("lines", n=nl))
+            if it.app:
+                parts.append(tr("from_app", app=it.app))
+            info = " · ".join(parts)
+        pv.configure(state="disabled")
+        if self._info_var is not None:
+            self._info_var.set(info)
+
+    def _show_menu(self, e=None) -> None:
+        menu, it, lb = self._menu, self._current(), self._listbox
+        if menu is None or it is None or lb is None:
+            return
+        menu.delete(0, "end")
+        menu.add_command(label=tr("m_paste"), command=self._pick_selected)
+        menu.add_command(label=tr("m_paste_line"), command=lambda: self._pick_selected(one_line=True))
+        menu.add_separator()
+        menu.add_command(label=tr("m_unpin") if it.pinned else tr("m_pin"), command=self._toggle_pin)
+        if it.app:
+            menu.add_command(label=tr("m_filter_app", app=it.app),
+                             command=lambda: self._search_var.set("@" + it.app.rsplit(".", 1)[0]))
+        menu.add_separator()
+        menu.add_command(label=tr("m_delete"), command=self._remove_selected)
+        try:
+            if e is not None and getattr(e, "x_root", None):
+                x, y = e.x_root, e.y_root
+            else:
+                cur = lb.curselection()
+                bbox = lb.bbox(cur[0]) if cur else None
+                x = lb.winfo_rootx() + (bbox[0] + 20 if bbox else 20)
+                y = lb.winfo_rooty() + (bbox[1] + bbox[3] if bbox else 20)
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _toggle_pin(self) -> None:
+        it = self._current()
+        lb = self._listbox
+        if it is None or lb is None:
+            return
+        if not self._history.set_pinned(it.digest, not it.pinned):
+            self._on_pin_full()
+            return
+        self._refresh()
+        self._dirty = False
+        # курсор лишається на тому самому записі
+        for i, x in enumerate(self._items):
+            if x.digest == it.digest:
+                self._select(i)
+                break
 
     def _move_sel(self, delta: int) -> None:
         lb = self._listbox
@@ -304,39 +474,26 @@ class HistoryWindow:
             return
         snapshot = self._history.snapshot()
         if self._filter:
-            fl = self._filter
-            snapshot = [it for it in snapshot if fl in it.text.lower()]
+            variants, app = parse_query(self._filter)
+            snapshot = [it for it in snapshot if matches(it.text, it.app, variants, app)]
         self._items = snapshot
 
         lb.delete(0, "end")
-        for it in snapshot:
-            # Compact one-line preview; collapse whitespace.
-            preview = " ".join(it.text.split())
-            if len(preview) > 100:
-                preview = preview[:99] + "…"
-            ts = _format_ts(it.ts)
-            lb.insert("end", f"{preview}    ·  {ts}")
+        for i, it in enumerate(snapshot):
+            lb.insert("end", row_text(i, it))
+        self._update_preview()
 
         if self._count_var is not None:
             self._count_var.set(tr("items", n=len(snapshot)))
 
-    def _pick_selected(self) -> None:
-        lb = self._listbox
-        if lb is None:
+    def _pick_selected(self, one_line: bool = False) -> None:
+        item = self._current()
+        if item is None:
             return
-        cur = lb.curselection()
-        if not cur and lb.size() > 0:
-            cur = (0,)
-        if not cur:
-            return
-        idx = cur[0]
-        if idx >= len(self._items):
-            return
-        item = self._items[idx]
         # Hide first so focus returns to the previous foreground window
         # before we write the clipboard + send Ctrl+V.
         self.hide()
-        self._on_pick(item)
+        self._on_pick(item, one_line)
 
     def _remove_selected(self) -> None:
         lb = self._listbox
@@ -354,9 +511,9 @@ class HistoryWindow:
         self._refresh()
         self._dirty = False
         if lb.size() > 0:
-            new_idx = min(idx, lb.size() - 1)
-            lb.selection_set(new_idx)
-            lb.activate(new_idx)
+            self._select(min(idx, lb.size() - 1))
+        else:
+            self._update_preview()
 
     def apply_theme(self, theme_name: str) -> None:
         self._pal = _palette(theme_name)
@@ -369,6 +526,9 @@ class HistoryWindow:
         self._listbox = None
         self._search_var = None
         self._count_var = None
+        self._info_var = None
+        self._preview = None
+        self._menu = None
         self._build()
         self._refresh()
         self._dirty = False
@@ -454,12 +614,40 @@ class SettingsDialog:
         tk.Radiobutton(row, text="English", variable=lang_var, value="en", **common).pack(side="right")
         tk.Radiobutton(row, text="Українська", variable=lang_var, value="uk", **common).pack(side="right")
 
+        row = tk.Frame(win, bg=pal["bg"])
+        row.pack(fill="x", padx=14, pady=(6, 0))
+        tk.Label(row, text=tr("set_pos"), bg=pal["bg"], fg=pal["fg"],
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        pos_var = tk.StringVar(value=str(self._cfg.get("window_pos", "caret")))
+        for val in ("center", "mouse", "caret"):
+            tk.Radiobutton(row, text=tr("pos_" + val), variable=pos_var, value=val, **common).pack(side="right")
+
+        row = tk.Frame(win, bg=pal["bg"])
+        row.pack(fill="x", padx=14, pady=(6, 0))
+        tk.Label(row, text=tr("set_autoclean"), bg=pal["bg"], fg=pal["fg"],
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        clean_var = tk.IntVar(value=int(self._cfg.get("autoclean_days", 0) or 0))
+        tk.Spinbox(row, from_=0, to=3650, increment=1, textvariable=clean_var,
+                   bg=pal["bg2"], fg=pal["fg"], relief="flat",
+                   width=6, font=("Segoe UI", 10)).pack(side="right")
+
         flags = {}
-        for key, text in (("paste_on_select", tr("set_paste")), ("autostart", tr("set_autostart")),
-                          ("skip_private", tr("set_private")), ("persist_history", tr("set_persist"))):
+        keys = [("paste_on_select", tr("set_paste")), ("autostart", tr("set_autostart")),
+                ("skip_private", tr("set_private")), ("persist_history", tr("set_persist"))]
+        if sys.platform == "win32":
+            keys.append(("encrypt_history", tr("set_encrypt")))
+        keys.append(("check_updates", tr("set_updates")))
+        for key, text in keys:
             flags[key] = tk.BooleanVar(value=bool(self._cfg.get(key, True)))
             tk.Checkbutton(win, text=text, variable=flags[key], anchor="w", **common
                            ).pack(fill="x", padx=10, pady=(4, 0))
+
+        label(tr("set_excluded"))
+        app_box = tk.Text(win, height=3, width=46, bg=pal["bg2"], fg=pal["fg"], relief="flat",
+                          insertbackground=pal["fg"], highlightthickness=1,
+                          highlightbackground=pal["border"], font=("Consolas", 9))
+        app_box.insert("1.0", "\n".join(self._cfg.get("excluded_apps", []) or []))
+        app_box.pack(fill="x", padx=14)
 
         label(tr("set_patterns"))
         pat_box = tk.Text(win, height=3, width=46, bg=pal["bg2"], fg=pal["fg"], relief="flat",
@@ -495,9 +683,17 @@ class SettingsDialog:
                 max_items = max(5, min(500, int(max_var.get())))
             except (tk.TclError, ValueError):
                 max_items = 50
+            try:
+                clean_days = max(0, min(3650, int(clean_var.get())))
+            except (tk.TclError, ValueError):
+                clean_days = 0
+            apps = [ln.strip() for ln in app_box.get("1.0", "end").splitlines() if ln.strip()]
             self._cfg.update(
                 hotkey=new_hotkey,
                 max_history=max_items,
+                window_pos=pos_var.get(),
+                autoclean_days=clean_days,
+                excluded_apps=apps,
                 theme=theme_var.get(),
                 language=lang_var.get(),
                 ignored_patterns=patterns,

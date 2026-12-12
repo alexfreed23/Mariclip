@@ -30,6 +30,15 @@ DEFAULTS: dict[str, Any] = {
         r"^\s*\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\s*$",
     ],
     "migrated_from_db": False,
+    "legacy_db_asked": False,      # чи вже питали про видалення старої history.db
+    "window_pos": "caret",         # де з'являється вікно: "caret" (біля тексту), "mouse", "center"
+    "encrypt_history": True,       # шифрувати history.json ключем користувача Windows (DPAPI)
+    "autoclean_days": 0,           # видаляти незакріплені записи, старші за N днів (0 — ні)
+    "check_updates": True,         # раз на тиждень дивитися новий реліз на GitHub
+    "last_update_check": 0,
+    "notified_version": "",
+    # програми, з яких нічого не записується (ім'я exe, без різниці великих і малих літер)
+    "excluded_apps": ["keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe"],
 }
 
 
@@ -42,6 +51,15 @@ def compile_patterns(patterns) -> list:
         except (re.error, TypeError) as exc:
             log.warning("bad ignore pattern %r: %s", p, exc)
     return out
+
+
+def is_excluded_app(app: str, excluded) -> bool:
+    """Чи програма-джерело в списку виключень (порівняння імені exe без урахування регістру)."""
+    a = (app or "").strip().lower()
+    if not a:
+        return False
+    names = {str(x).strip().lower() for x in excluded or [] if str(x).strip()}
+    return a in names or (a.endswith(".exe") and a[:-4] in names)
 
 
 def is_ignored(text: str, compiled) -> bool:
