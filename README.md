@@ -40,6 +40,8 @@ Produces `dist\MariClip\MariClip.exe` and `installer_output\MariClip_Setup_<vers
 
 ## Settings
 
+Tray menu → **About** shows the version and opens the data folder, the log file and the GitHub page.
+
 Right-click the tray icon → **Settings**:
 - **Global hotkey** — anything parseable (`ctrl+alt+v`, `ctrl+shift+space`, `win+v`, `f9`, …).
 - **Max history items** — 5 to 200. Default 50.

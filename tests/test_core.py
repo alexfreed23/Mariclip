@@ -197,3 +197,22 @@ def test_private_content_skipped(monkeypatch):
     w._read_and_emit()
     w._read_and_emit()
     assert got == []
+
+
+# ── «Про програму» в треї ──
+def test_about_menu_items(monkeypatch):
+    from mariclip import __version__, i18n, tray
+    opened = []
+    monkeypatch.setattr(tray, "open_path", lambda p: opened.append(str(p)))
+    monkeypatch.setattr(tray.webbrowser, "open", lambda u: opened.append(u))
+    items = tray.about_items()
+    assert items[0] == (f"MariClip {__version__}", None)          # версія — неактивний рядок
+    for _text, act in items[1:]:
+        act()
+    assert opened[0] == str(paths.app_dir()) and opened[-1] == tray.GITHUB_URL
+    assert len(tray._about_menu().items) == 4
+    i18n.set_language("en")
+    try:
+        assert tray.about_items()[1][0] == "Open data folder"
+    finally:
+        i18n.set_language("uk")

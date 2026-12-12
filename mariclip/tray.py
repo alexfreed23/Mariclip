@@ -1,6 +1,9 @@
 """System tray icon with a small menu."""
 from __future__ import annotations
 
+import os
+import sys
+import webbrowser
 from typing import Callable, Optional
 
 import pystray
@@ -9,9 +12,47 @@ from PIL import Image, ImageDraw, ImageFont
 from . import __version__
 from .i18n import tr
 from .logger import get
-from .paths import resources_dir
+from .paths import app_dir, log_path, resources_dir
 
 log = get("tray")
+
+GITHUB_URL = "https://github.com/alexfreed23/Mariclip"
+
+
+def open_path(path) -> None:
+    """Відкрити папку / файл у програмі за замовчуванням (Провідник, Блокнот)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))  # noqa: S606
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+    except Exception:
+        log.exception("cannot open %s", path)
+
+
+def about_items() -> list:
+    """Пункти підменю «Про програму»: (текст, дія або None для неактивного рядка)."""
+    lp = log_path()
+    return [
+        (tr("about_version", v=__version__), None),
+        (tr("about_data"), lambda: open_path(app_dir())),
+        (tr("about_log"), lambda: open_path(lp if lp.exists() else app_dir())),
+        (tr("about_github"), lambda: webbrowser.open(GITHUB_URL)),
+    ]
+
+
+def _about_menu() -> "pystray.Menu":
+    def item(i):
+        def text(_i):
+            return about_items()[i][0]
+
+        def act(*_):
+            fn = about_items()[i][1]
+            if fn:
+                fn()
+        return pystray.MenuItem(text, act, enabled=about_items()[i][1] is not None)
+    return pystray.Menu(*(item(i) for i in range(len(about_items()))))
 
 
 def _default_icon(size: int = 64) -> Image.Image:
@@ -66,6 +107,7 @@ class Tray:
                              checked=lambda _i: is_paused()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr("tray_clear"), lambda *_: on_clear()),
+            pystray.MenuItem(lambda _i: tr("tray_about"), _about_menu()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr("tray_quit"), lambda *_: on_quit()),
         )
