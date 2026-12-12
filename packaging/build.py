@@ -104,6 +104,8 @@ def main():
         run([sys.executable, "-m", "venv", VENV])
     run([PY, "-m", "pip", "install", "-q", "--upgrade", "pip"])
     run([PY, "-m", "pip", "install", "-q", *DEPS])
+    run([PY, "-m", "pip", "install", "-q", "pytest"])
+    run([PY, "-m", "pytest", "-q", ROOT / "tests"])  # не збираємо, якщо тести не пройшли
     run([PY, "-m", "PyInstaller", HERE / f"{APP}.spec", "--noconfirm", "--clean",
          "--distpath", ROOT / "dist", "--workpath", ROOT / "build"])
     print("exe:", ROOT / "dist" / APP / f"{APP}.exe")

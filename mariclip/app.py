@@ -15,7 +15,6 @@ All cross-thread UI calls go through ``_dispatch`` which uses
 """
 from __future__ import annotations
 
-import re
 import sys
 import threading
 import time
@@ -24,7 +23,7 @@ from typing import Callable, Optional
 
 from . import __version__
 from .clipboard import ClipboardWatcher, signal_running_instance, write_text
-from .config import Config
+from .config import Config, compile_patterns, is_ignored
 from .history import History, Item, read_legacy_db
 from .hotkey import HotkeyManager, get_foreground_hwnd, restore_foreground, send_paste
 from .i18n import set_language, tr
@@ -209,18 +208,12 @@ class App:
 
     # ------------------------------------------------------------------ events
     def _compile_patterns(self) -> list:
-        out = []
-        for p in self._cfg.get("ignored_patterns", []) or []:
-            try:
-                out.append(re.compile(p, re.IGNORECASE | re.MULTILINE))
-            except re.error as exc:
-                log.warning("bad ignore pattern %r: %s", p, exc)
-        return out
+        return compile_patterns(self._cfg.get("ignored_patterns", []))
 
     def _on_clipboard_change(self, text: str) -> None:
         if self._cfg.get("paused", False):
             return
-        if any(p.search(text) for p in self._patterns):
+        if is_ignored(text, self._patterns):
             log.info("clipboard text matches an ignore pattern — skipped")
             return
         item = self._history.add(text)

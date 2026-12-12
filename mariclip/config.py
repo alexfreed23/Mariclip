@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 from typing import Any
 
@@ -30,6 +31,22 @@ DEFAULTS: dict[str, Any] = {
     ],
     "migrated_from_db": False,
 }
+
+
+def compile_patterns(patterns) -> list:
+    """Шаблони приватності (regex) -> скомпільовані; неправильний шаблон пропускається з попередженням."""
+    out = []
+    for p in patterns or []:
+        try:
+            out.append(re.compile(p, re.IGNORECASE | re.MULTILINE))
+        except (re.error, TypeError) as exc:
+            log.warning("bad ignore pattern %r: %s", p, exc)
+    return out
+
+
+def is_ignored(text: str, compiled) -> bool:
+    """Чи текст збігається з якимось шаблоном приватності (тоді в історію не записується)."""
+    return any(p.search(text) for p in compiled)
 
 
 class Config:
