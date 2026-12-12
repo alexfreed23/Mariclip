@@ -39,6 +39,9 @@ DEFAULTS: dict[str, Any] = {
     "notified_version": "",
     # програми, з яких нічого не записується (ім'я exe, без різниці великих і малих літер)
     "excluded_apps": ["keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe"],
+    "save_images": True,           # картинки (знімки екрана, скопійовані зображення)
+    "image_max_mb": 10,            # більші картинки не зберігаються
+    "save_formatting": True,       # HTML / RTF поруч із текстом — вставлення з форматуванням
 }
 
 

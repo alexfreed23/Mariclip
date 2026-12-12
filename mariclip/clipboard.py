@@ -51,6 +51,16 @@ def write_text(text: str) -> bool:
         return False
 
 
+def write_clip(clip) -> bool:
+    """Покласти в буфер текст (з форматуванням), картинку або файли (richclip.Clip)."""
+    if sys.platform == "win32" and (clip.kind != "text" or clip.html or clip.rtf):
+        from .richclip import write_clip as _w
+        return _w(clip, _open_clipboard)
+    if clip.kind != "text":
+        return False
+    return write_text(clip.text)
+
+
 # --------------------------------------------------------------------------- #
 # Windows backend
 # --------------------------------------------------------------------------- #
@@ -156,8 +166,14 @@ class ClipboardWatcher:
     """
 
     def __init__(self, callback: Callback, on_activate: Optional[Callable[[], None]] = None,
-                 skip_private: Callable[[], bool] = lambda: True) -> None:
+                 skip_private: Callable[[], bool] = lambda: True,
+                 on_rich: Optional[Callable[[object], None]] = None,
+                 rich_options: Callable[[], tuple] = lambda: (True, True, 10 * 1024 * 1024)) -> None:
+        # on_rich(Clip) — для картинок, файлів і тексту з форматуванням; без нього — лише callback(text)
+        # rich_options() → (зберігати форматування?, зберігати картинки?, ліміт картинки в байтах)
         self._cb = callback
+        self._on_rich = on_rich
+        self._rich_options = rich_options
         self._on_activate = on_activate
         self._skip_private = skip_private
         self._stop = threading.Event()
@@ -192,7 +208,8 @@ class ClipboardWatcher:
         self._ignore_text = text
 
     # ------------------------------------------------------------- platforms
-    def _emit(self, text: str) -> None:
+    def _emit(self, text: str, clip=None) -> None:
+        """text — ключ вмісту (для картинок і файлів — службовий рядок із Clip.key())."""
         if not text:
             return
         # спершу «свій» запис (вставлення з історії), інакше позначка могла залишитися
@@ -205,7 +222,10 @@ class ClipboardWatcher:
             return
         self._last_text = text
         try:
-            self._cb(text)
+            if clip is not None and self._on_rich is not None:
+                self._on_rich(clip)
+            else:
+                self._cb(text)
         except Exception:
             log.exception("clipboard callback failed")
 
@@ -222,10 +242,32 @@ class ClipboardWatcher:
                 self._last_text = txt  # не реагувати й на повтор цього ж вмісту
                 log.info("clipboard content marked private — skipped")
                 return
+            if self._on_rich is not None:
+                clip = self._read_rich(txt)
+                if clip is not None and (clip.kind != "text" or txt):
+                    self._emit(clip.key(), clip)
+                    return
         else:
             txt = read_text()
         if txt:
             self._emit(txt)
+
+    def _read_rich(self, txt: str):
+        from . import richclip
+        try:
+            want_fmt, want_img, limit = self._rich_options()
+            if not _open_clipboard():
+                return None
+            try:
+                clip = richclip.read_extras(want_fmt, want_img, limit)
+            finally:
+                wa.CloseClipboard()
+            if clip.kind == "text":
+                clip.text = txt
+            return clip
+        except Exception:
+            log.exception("rich clipboard read failed")
+            return None
 
     @staticmethod
     def _text_available() -> bool:

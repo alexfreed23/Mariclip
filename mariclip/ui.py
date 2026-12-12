@@ -66,11 +66,23 @@ def _format_ts(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
+def label_for(it: Item) -> str:
+    """Підпис картинки / набору файлів для списку й панелі."""
+    if it.kind == "image":
+        return tr("img_label", w=it.w, h=it.h)
+    if it.kind == "files":
+        import os
+        names = [os.path.basename(f.rstrip("\\/")) or f for f in (it.files or [])]
+        return tr("files_label", n=len(names), names=", ".join(names[:3]) + ("…" if len(names) > 3 else ""))
+    return it.text
+
+
 def row_text(i: int, it: Item) -> str:
     """Рядок списку: номер 1–9 для швидкого вибору, ★ для закріплених, текст в один рядок, час."""
     num = f"{i + 1}  " if i < 9 else "    "
     mark = PIN_MARK + " " if it.pinned else ""
-    preview = " ".join(it.text.split())
+    kind = {"image": "▣ ", "files": "▤ "}.get(it.kind, "")
+    preview = kind + " ".join(label_for(it).split())
     if len(preview) > 100:
         preview = preview[:99] + "…"
     return f"{num}{mark}{preview}    ·  {_format_ts(it.ts)}"
@@ -107,13 +119,14 @@ class HistoryWindow:
         root: tk.Tk,
         history: History,
         config: Config,
-        on_pick: Callable[[Item, bool], None],
+        on_pick: Callable[[Item, str], None],
         on_pin_full: Callable[[], None] = lambda: None,
     ) -> None:
         self._root = root
         self._history = history
         self._cfg = config
-        self._on_pick = on_pick          # (запис, одним рядком?)
+        self._on_pick = on_pick          # (запис, режим: "" / "plain" / "line")
+        self._thumb = None               # посилання на мініатюру, щоб Tk її не втратив
         self._on_pin_full = on_pin_full
 
         self._pal = _palette(str(config.get("theme", "light")))
@@ -281,7 +294,11 @@ class HistoryWindow:
             return "break"
 
         def _activate_line(_e=None):
-            self._pick_selected(one_line=True)
+            self._pick_selected("line")
+            return "break"
+
+        def _activate_plain(_e=None):
+            self._pick_selected("plain")
             return "break"
 
         def _pin(_e=None):
@@ -318,7 +335,8 @@ class HistoryWindow:
         lb.bind("<Double-Button-1>", _activate)
         lb.bind("<Delete>", _delete)
         lb.bind("<Control-f>", _focus_entry)
-        lb.bind("<Shift-Return>", _activate_line)
+        lb.bind("<Shift-Return>", _activate_plain)
+        lb.bind("<Control-Shift-Return>", _activate_line)
         lb.bind("<Control-p>", _pin)
         lb.bind("<Button-3>", _menu_at)
         lb.bind("<App>", _menu_at)
@@ -331,7 +349,8 @@ class HistoryWindow:
         # Entry: Enter also pastes; ↑/↓ move list selection; typing filters.
         entry.bind("<Return>", _activate)
         entry.bind("<KP_Enter>", _activate)
-        entry.bind("<Shift-Return>", _activate_line)
+        entry.bind("<Shift-Return>", _activate_plain)
+        entry.bind("<Control-Shift-Return>", _activate_line)
         entry.bind("<Control-p>", _pin)
         entry.bind("<Down>", lambda e: (self._move_sel(+1), "break"))
         entry.bind("<Up>", lambda e: (self._move_sel(-1), "break"))
@@ -396,15 +415,28 @@ class HistoryWindow:
         pv, it = self._preview, self._current()
         if pv is None:
             return
-        pv.configure(state="normal")
+        pv.configure(state="normal", height=4)
         pv.delete("1.0", "end")
         info = ""
-        if it is not None:
+        self._thumb = None
+        if it is not None and it.kind == "image":
+            self._show_thumb(pv, it)
+            parts = [label_for(it)]
+            if it.app:
+                parts.append(tr("from_app", app=it.app))
+            info = " · ".join(parts)
+        elif it is not None and it.kind == "files":
+            import os
+            pv.insert("1.0", "\n".join(("" if os.path.exists(f) else "✕ ") + f for f in (it.files or [])))
+            info = " · ".join([label_for(it)] + ([tr("from_app", app=it.app)] if it.app else []))
+        elif it is not None:
             pv.insert("1.0", it.text[:5000] + ("…" if len(it.text) > 5000 else ""))
             parts = [tr("chars", n=len(it.text))]
             nl = it.text.count("\n") + 1
             if nl > 1:
                 parts.append(tr("lines", n=nl))
+            if it.html or it.rtf:
+                parts.append(tr("formatted"))
             if it.app:
                 parts.append(tr("from_app", app=it.app))
             info = " · ".join(parts)
@@ -412,13 +444,33 @@ class HistoryWindow:
         if self._info_var is not None:
             self._info_var.set(info)
 
+    def _show_thumb(self, pv, it: Item) -> None:
+        png = self._history.image_bytes(it)
+        if not png:
+            pv.insert("1.0", tr("image_missing"))
+            return
+        try:
+            import io
+            from PIL import Image, ImageTk
+            img = Image.open(io.BytesIO(png))
+            img.thumbnail((max(120, pv.winfo_width() - 20), 140))
+            self._thumb = ImageTk.PhotoImage(img, master=pv)
+            pv.configure(height=9)
+            pv.image_create("1.0", image=self._thumb)
+        except Exception:
+            log.debug("thumbnail failed", exc_info=True)
+            pv.insert("1.0", label_for(it))
+
     def _show_menu(self, e=None) -> None:
         menu, it, lb = self._menu, self._current(), self._listbox
         if menu is None or it is None or lb is None:
             return
         menu.delete(0, "end")
         menu.add_command(label=tr("m_paste"), command=self._pick_selected)
-        menu.add_command(label=tr("m_paste_line"), command=lambda: self._pick_selected(one_line=True))
+        if it.kind == "text":
+            if it.html or it.rtf:
+                menu.add_command(label=tr("m_paste_plain"), command=lambda: self._pick_selected("plain"))
+            menu.add_command(label=tr("m_paste_line"), command=lambda: self._pick_selected("line"))
         menu.add_separator()
         menu.add_command(label=tr("m_unpin") if it.pinned else tr("m_pin"), command=self._toggle_pin)
         if it.app:
@@ -486,14 +538,14 @@ class HistoryWindow:
         if self._count_var is not None:
             self._count_var.set(tr("items", n=len(snapshot)))
 
-    def _pick_selected(self, one_line: bool = False) -> None:
+    def _pick_selected(self, mode: str = "") -> None:
         item = self._current()
         if item is None:
             return
         # Hide first so focus returns to the previous foreground window
         # before we write the clipboard + send Ctrl+V.
         self.hide()
-        self._on_pick(item, one_line)
+        self._on_pick(item, mode)
 
     def _remove_selected(self) -> None:
         lb = self._listbox
@@ -636,6 +688,8 @@ class SettingsDialog:
                 ("skip_private", tr("set_private")), ("persist_history", tr("set_persist"))]
         if sys.platform == "win32":
             keys.append(("encrypt_history", tr("set_encrypt")))
+            keys.append(("save_images", tr("set_images", mb=int(self._cfg.get("image_max_mb", 10) or 10))))
+            keys.append(("save_formatting", tr("set_formatting")))
         keys.append(("check_updates", tr("set_updates")))
         for key, text in keys:
             flags[key] = tk.BooleanVar(value=bool(self._cfg.get(key, True)))

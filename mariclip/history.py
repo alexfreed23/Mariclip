@@ -11,10 +11,13 @@ Design notes
   timer flushes at most once every few seconds; shutdown flushes at once.
 * On Windows the file can be encrypted with the user's DPAPI key: another
   Windows account or a copied file cannot read the history.
-* Only text items are stored.
+* Text (optionally with HTML / RTF formatting), pictures (PNG files in
+  ``images/``, encrypted the same way as the history) and file lists copied
+  in Explorer.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import threading
@@ -24,7 +27,7 @@ from dataclasses import dataclass, asdict
 from typing import Optional
 
 from .logger import get
-from .paths import history_path
+from .paths import app_dir, history_path
 
 log = get("hist")
 
@@ -42,6 +45,13 @@ class Item:
     digest: str
     pinned: bool = False
     app: str = ""          # програма-джерело, напр. «chrome.exe»
+    kind: str = "text"     # text | image | files
+    html: str = ""         # форматування (CF_HTML), якщо було
+    rtf: str = ""
+    image: str = ""        # файл картинки в images/
+    w: int = 0
+    h: int = 0
+    files: list = None     # шляхи для kind == "files"
 
     @staticmethod
     def make(text: str, app: str = "") -> "Item":
@@ -55,9 +65,28 @@ class Item:
     @staticmethod
     def from_dict(entry: dict) -> "Item":
         text = str(entry["text"])
+        kind = str(entry.get("kind") or "text")
+        if kind not in ("text", "image", "files"):
+            raise ValueError(kind)
+        files = entry.get("files") or None
         return Item(text=text, ts=float(entry["ts"]),
                     digest=str(entry.get("digest") or Item.make(text).digest),
-                    pinned=bool(entry.get("pinned", False)), app=str(entry.get("app") or ""))
+                    pinned=bool(entry.get("pinned", False)), app=str(entry.get("app") or ""),
+                    kind=kind, html=str(entry.get("html") or ""), rtf=str(entry.get("rtf") or ""),
+                    image=str(entry.get("image") or ""), w=int(entry.get("w") or 0), h=int(entry.get("h") or 0),
+                    files=[str(f) for f in files] if isinstance(files, list) else None)
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        for k in ("html", "rtf", "image", "files"):     # не роздувати JSON порожніми полями
+            if not d.get(k):
+                d.pop(k, None)
+        for k in ("w", "h"):
+            if not d.get(k):
+                d.pop(k, None)
+        if d.get("kind") == "text":
+            d.pop("kind")
+        return d
 
 
 # --------------------------------------------------------------------------- #
@@ -80,10 +109,12 @@ class History:
         self._dirty = False
         self._flush_timer: Optional[threading.Timer] = None
         self.load_error = ""
+        self._img_dir = app_dir() / "images"
+        self._mem_images: dict[str, bytes] = {}   # картинки, коли історія не зберігається на диск
         self._load()
 
     # --------------------------------------------------------- public API
-    def add(self, text: str, app: str = "") -> Optional[Item]:
+    def add(self, text: str, app: str = "", html: str = "", rtf: str = "") -> Optional[Item]:
         """
         Insert text at the top of the history. If an identical entry
         already exists, move it to the top instead. Returns the item
@@ -104,13 +135,76 @@ class History:
                 self._move_to_front(existing)
                 if app:
                     existing.app = app
+                if existing.kind == "text":
+                    existing.html, existing.rtf = html or "", rtf or ""
                 self._schedule_flush()
                 return existing
+            item.html, item.rtf = html or "", rtf or ""
             self._items.appendleft(item)
             self._by_digest[item.digest] = item
             self._trim()
             self._schedule_flush()
             return item
+
+    def add_image(self, png: bytes, w: int, h: int, key: str, app: str = "") -> Optional[Item]:
+        """Картинка: PNG у images/, у списку — «Картинка 1920×1080». key — відбиток вмісту."""
+        if not png:
+            return None
+        digest = hashlib.md5(("img:" + key).encode()).hexdigest()
+        with self._lock:
+            existing = self._by_digest.get(digest)
+            if existing is not None and self._has_image(existing):
+                self._move_to_front(existing)
+                self._schedule_flush()
+                return existing
+            if existing is not None:
+                self._items.remove(existing)
+            name = self._write_image(digest, png)
+            if not name:
+                return None
+            it = Item(text=f"Картинка {w}×{h}", ts=time.time(), digest=digest, app=app or "",
+                      kind="image", image=name, w=w, h=h)
+            self._items.appendleft(it)
+            self._by_digest[digest] = it
+            self._trim()
+            self._schedule_flush()
+            return it
+
+    def add_files(self, paths: list[str], app: str = "") -> Optional[Item]:
+        paths = [str(p) for p in paths if str(p).strip()]
+        if not paths:
+            return None
+        text = "\n".join(paths)
+        digest = hashlib.md5(("files:" + text).encode("utf-8", "replace")).hexdigest()
+        with self._lock:
+            existing = self._by_digest.get(digest)
+            if existing is not None:
+                self._move_to_front(existing)
+                self._schedule_flush()
+                return existing
+            it = Item(text=text, ts=time.time(), digest=digest, app=app or "", kind="files", files=paths)
+            self._items.appendleft(it)
+            self._by_digest[digest] = it
+            self._trim()
+            self._schedule_flush()
+            return it
+
+    def image_bytes(self, it: Item) -> Optional[bytes]:
+        """PNG картинки запису (розшифрований) або None, якщо файл зник."""
+        if it.kind == "image" and it.image.startswith("mem:"):
+            return self._mem_images.get(it.image[4:])
+        p = self._image_path(it)
+        if p is None:
+            return None
+        try:
+            raw = p.read_bytes()
+            if p.suffix == ".dpapi":
+                from .sysinfo import unprotect
+                raw = unprotect(raw)
+            return raw
+        except Exception as exc:
+            log.warning("image read failed: %s", exc)
+            return None
 
     def snapshot(self) -> list[Item]:
         """Copy of the items: pinned first, then the rest; each group most recent first."""
@@ -157,12 +251,16 @@ class History:
                 self._items.remove(it)
             except ValueError:
                 pass
+            self._delete_image(it)
             self._schedule_flush()
 
     def clear(self, keep_pinned: bool = True) -> None:
         """Видалити всі записи; закріплені лишаються, якщо keep_pinned."""
         with self._lock:
             keep = [it for it in self._items if it.pinned] if keep_pinned else []
+            for it in self._items:
+                if it not in keep:
+                    self._delete_image(it)
             self._items = deque(keep)
             self._by_digest = {it.digest: it for it in keep}
             self._schedule_flush()
@@ -177,6 +275,7 @@ class History:
             for it in old:
                 self._items.remove(it)
                 self._by_digest.pop(it.digest, None)
+                self._delete_image(it)
             if old:
                 self._schedule_flush()
             return len(old)
@@ -197,16 +296,37 @@ class History:
             self._schedule_flush()
 
     def set_persist(self, persist: bool) -> None:
-        """Вимкнули збереження — файл на диску очищується (приватність)."""
-        self.persist = persist
+        """Вимкнули збереження — файл на диску очищується, картинки переходять у пам'ять (приватність)."""
         with self._lock:
+            images = [(it, self.image_bytes(it)) for it in self._items if it.kind == "image"]
+            for it, _png in images:
+                self._delete_image(it)
+            self.persist = persist
+            for it, png in images:
+                it.image = self._write_image(it.digest, png) if png else ""
             self._dirty = True
         self.flush()
 
     def set_encrypt(self, encrypt: bool) -> None:
-        """Увімкнути / вимкнути шифрування — файл одразу переписується."""
-        self.encrypt = encrypt
+        """Увімкнути / вимкнути шифрування — історія й картинки одразу переписуються."""
         with self._lock:
+            for it in self._items:
+                if it.kind != "image":
+                    continue
+                png = self.image_bytes(it)
+                old = self._image_path(it)
+                if png is None:
+                    continue
+                self.encrypt = encrypt
+                name = self._write_image(it.digest, png)
+                if name and old is not None and old.name != name:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+                if name:
+                    it.image = name
+            self.encrypt = encrypt
             self._dirty = True
         self.flush()
 
@@ -221,6 +341,13 @@ class History:
                     if not isinstance(raw, dict):
                         it.ts = float(raw[1])
                         it.pinned = pinned
+                    if it.kind == "image":
+                        png = base64.b64decode(raw.get("png_b64") or "", validate=True)
+                        if not png or it.digest in self._by_digest:
+                            continue
+                        it.image = self._write_image(it.digest, png)
+                        if not it.image:
+                            continue
                 except (KeyError, TypeError, ValueError, IndexError):
                     continue
                 if not it.text or not it.text.strip() or len(it.text) > MAX_TEXT:
@@ -242,7 +369,15 @@ class History:
         """Уся історія (із закріпленими) для файлу експорту."""
         from . import __version__
         return {"app": "MariClip", "version": __version__, "exported": time.time(),
-                "items": [asdict(it) for it in self.snapshot()]}
+                "items": [self._export_item(it) for it in self.snapshot()]}
+
+    def _export_item(self, it: Item) -> dict:
+        d = it.to_dict()
+        if it.kind == "image":
+            png = self.image_bytes(it)
+            d.pop("image", None)
+            d["png_b64"] = base64.b64encode(png).decode("ascii") if png else ""
+        return d
 
     def export_file(self, path) -> int:
         data = self.export_data()
@@ -256,7 +391,8 @@ class History:
         items = data.get("items") if isinstance(data, dict) else data
         if not isinstance(items, list):
             raise ValueError("no items")
-        return self.import_items([d for d in items if isinstance(d, dict)])
+        return self.import_items([d for d in items if isinstance(d, dict)
+                                  and (d.get("kind") != "image" or d.get("png_b64"))])
 
     # --------------------------------------------------------- internals
     def _move_to_front(self, it: Item) -> None:
@@ -281,7 +417,61 @@ class History:
             if not it.pinned:
                 self._items.remove(it)
                 self._by_digest.pop(it.digest, None)
+                self._delete_image(it)
                 extra -= 1
+
+    # --------------------------------------------------------- images
+    def _has_image(self, it: Item) -> bool:
+        if it.image.startswith("mem:"):
+            return it.image[4:] in self._mem_images
+        return self._image_path(it) is not None
+
+    def _image_path(self, it: Item):
+        if it.kind != "image" or not it.image or it.image.startswith("mem:") or "/" in it.image or "\\" in it.image:
+            return None
+        p = self._img_dir / it.image
+        return p if p.exists() else None
+
+    def _write_image(self, digest: str, png: bytes) -> str:
+        if not self.persist:
+            self._mem_images[digest] = png
+            return "mem:" + digest
+        try:
+            self._img_dir.mkdir(parents=True, exist_ok=True)
+            data, ext = png, ".png"
+            if self.encrypt:
+                from .sysinfo import protect
+                data, ext = protect(png), ".dpapi"
+            p = self._img_dir / (digest + ext)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(p)
+            return p.name
+        except Exception as exc:
+            log.warning("image save failed: %s", exc)
+            return ""
+
+    def _delete_image(self, it: Item) -> None:
+        if it.image.startswith("mem:"):
+            self._mem_images.pop(it.image[4:], None)
+            return
+        p = self._image_path(it)
+        if p is not None:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    def _cleanup_orphan_images(self) -> None:
+        if not self._img_dir.is_dir():
+            return
+        used = {it.image for it in self._items if it.kind == "image"}
+        for f in self._img_dir.iterdir():
+            if f.is_file() and f.name not in used:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
 
     # --------------------------------------------------------- persistence
     def _schedule_flush(self) -> None:
@@ -298,7 +488,7 @@ class History:
         with self._lock:
             if not self._dirty:
                 return
-            payload = [asdict(it) for it in self._items] if self.persist else []
+            payload = [it.to_dict() for it in self._items] if self.persist else []
             self._dirty = False
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         if self.encrypt and payload:
@@ -344,9 +534,13 @@ class History:
                     continue
                 if it.digest in self._by_digest:
                     continue
+                if it.kind == "image" and not self._has_image(it):
+                    continue                       # картинку видалили з диска — запис без неї не потрібен
                 self._items.append(it)
                 self._by_digest[it.digest] = it
             self._trim()
+            if self.persist:
+                self._cleanup_orphan_images()
 
 
 def read_legacy_db(db_path, limit: int) -> list[tuple[str, float]]:

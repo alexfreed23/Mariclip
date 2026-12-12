@@ -1,15 +1,17 @@
-# MariClip 2.2 — Fast Clipboard Manager
+# MariClip 2.3 — Fast Clipboard Manager
 
 Tiny, fast, tray-only clipboard manager for Windows. **Ctrl+Alt+V → pick → Enter → pasted.**
 
 ## How it works
 
-1. **Copy text** anywhere — it lands in MariClip's history (with the program it came from).
+1. **Copy anything** — text (with its formatting), pictures, files in Explorer — it lands in MariClip's history
+   (with the program it came from).
 2. **Press `Ctrl+Alt+V`** — the history window pops up next to your text cursor (or mouse, or centered).
 3. **↑ / ↓** to navigate, **type to filter**. The search ignores the keyboard layout
    (`ghbdsn` finds «привіт»), and `@chrome` shows only items copied from Chrome.
 4. **Enter**, **double-click** or **1–9** — the item is written to the clipboard **and pasted** into
-   the window you were just using. **Shift+Enter** pastes it as a single line.
+   the window you were just using — formatted text keeps its formatting, pictures paste as pictures, files as files.
+   **Shift+Enter** pastes plain text, **Ctrl+Shift+Enter** — a single line.
 5. **Ctrl+P** pins an item: pinned items stay on top, are never pushed out by the limit and survive «Clear».
 6. Right-click an item for the menu; the panel under the list shows the full text, its length and source.
 7. **Esc** hides the window. MariClip keeps running in the system tray.
@@ -72,6 +74,7 @@ log file, GitHub page).
 |-------------------------------------------|---------------------------------------|
 | `%APPDATA%\MariClip\config.json`          | Settings                              |
 | `%APPDATA%\MariClip\history.json`         | History (DPAPI-encrypted by default)  |
+| `%APPDATA%\MariClip\images\`              | Pictures (encrypted like the history) |
 | `%APPDATA%\MariClip\mariclip.log`         | Rotating log (512 KB)                 |
 
 ## License
@@ -79,6 +82,13 @@ log file, GitHub page).
 MIT © 2026 Oleksii Horbachevskyi
 
 ---
+
+## MariClip 2.3 — що нового (українською)
+
+- **Картинки** (знімки екрана, скопійовані зображення) — з мініатюрою; вставляються як зображення.
+- **Файли з Провідника** — вставляються як файли.
+- **Форматування** (HTML / RTF) зберігається: у Word і пошту текст вставляється як був;
+  `Shift+Enter` — простим текстом, `Ctrl+Shift+Enter` — одним рядком.
 
 ## MariClip 2.2 — що нового (українською)
 

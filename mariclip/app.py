@@ -22,7 +22,7 @@ import tkinter as tk
 from typing import Callable, Optional
 
 from . import __version__
-from .clipboard import ClipboardWatcher, signal_running_instance, write_text
+from .clipboard import ClipboardWatcher, signal_running_instance, write_clip
 from . import sysinfo, updates
 from .config import Config, compile_patterns, is_excluded_app, is_ignored
 from .history import History, Item, read_legacy_db
@@ -102,6 +102,10 @@ class App:
             self._on_clipboard_change,
             on_activate=lambda: self._dispatch(self._open_history_from_hotkey),
             skip_private=lambda: bool(self._cfg.get("skip_private", True)),
+            on_rich=self._on_rich_clip,
+            rich_options=lambda: (bool(self._cfg.get("save_formatting", True)),
+                                  bool(self._cfg.get("save_images", True)),
+                                  int(float(self._cfg.get("image_max_mb", 10) or 10) * 1024 * 1024)),
         )
         self._hotkey = HotkeyManager(str(self._cfg.get("hotkey", "ctrl+alt+v")), self._on_hotkey)
         self._hotkey.on_error = lambda hk: self._dispatch(lambda: self._warn(tr("bad_hotkey", hk=hk)))
@@ -312,6 +316,33 @@ class App:
         if item is not None and self._history_ui is not None:
             self._history_ui.mark_dirty()
 
+    def _on_rich_clip(self, clip) -> None:
+        """Картинка, файли або текст із форматуванням (потік слухача буфера)."""
+        if self._cfg.get("paused", False):
+            return
+        if clip.kind == "text" and is_ignored(clip.text, self._patterns):
+            log.info("clipboard text matches an ignore pattern — skipped")
+            return
+        app = sysinfo.clipboard_source_app()
+        if is_excluded_app(app, self._cfg.get("excluded_apps", [])):
+            log.info("clipboard content from excluded app %s — skipped", app)
+            return
+        item = None
+        if clip.kind == "text":
+            item = self._history.add(clip.text, app=app, html=clip.html, rtf=clip.rtf)
+        elif clip.kind == "files":
+            item = self._history.add_files(clip.files, app=app)
+        elif clip.kind == "image":
+            from .richclip import dib_to_png
+            try:
+                png, w, h = dib_to_png(clip.dib)
+            except Exception as exc:
+                log.warning("image conversion failed: %s", exc)
+                return
+            item = self._history.add_image(png, w, h, clip.key(), app=app)
+        if item is not None and self._history_ui is not None:
+            self._history_ui.mark_dirty()
+
     def _on_hotkey(self) -> None:
         # Snapshot target hwnd IMMEDIATELY on the hotkey thread; by the
         # time Tk shows us, the real foreground is already us.
@@ -365,7 +396,8 @@ class App:
                     self._history_ui.mark_dirty()
         self._dispatch(_do)
 
-    def _on_pick(self, item: Item, as_one_line: bool = False) -> None:
+    def _on_pick(self, item: Item, mode: str = "") -> None:
+        """mode: "" — як є (з форматуванням), "plain" — простим текстом, "line" — одним рядком."""
         """
         Called from the Tk thread when the user hits Enter / double-click.
         The clipboard write + paste run in a short-lived worker thread so Tk never blocks.
@@ -374,12 +406,34 @@ class App:
         self._target_hwnd = 0
         auto_paste = bool(self._cfg.get("paste_on_select", True))
 
-        text = one_line(item.text) if as_one_line else item.text
+        from .richclip import Clip
+        if mode is True:                               # сумісність: старий виклик «одним рядком»
+            mode = "line"
+        if item.kind == "image":
+            png = self._history.image_bytes(item)
+            if png is None:
+                self._dispatch(lambda: self._warn(tr("image_missing")))
+                return
+            from .richclip import png_to_dib
+            clip = Clip("image", dib=png_to_dib(png))
+        elif item.kind == "files":
+            import os
+            files = [f for f in (item.files or []) if os.path.exists(f)]
+            if not files:
+                self._dispatch(lambda: self._warn(tr("files_missing")))
+                return
+            clip = Clip("files", files=files)
+        elif mode == "line":
+            clip = Clip("text", text=one_line(item.text))
+        elif mode == "plain":
+            clip = Clip("text", text=item.text)
+        else:
+            clip = Clip("text", text=item.text, html=item.html, rtf=item.rtf)
 
         def _work():
             # Tell the watcher to ignore the next change — it's us.
-            self._watcher.ignore_next(text)
-            if not write_text(text):
+            self._watcher.ignore_next(clip.key())
+            if not write_clip(clip):
                 log.warning("clipboard write failed")
                 return
             self._history.touch(item.digest)
